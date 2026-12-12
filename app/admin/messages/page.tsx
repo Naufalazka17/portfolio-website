@@ -1,513 +1,551 @@
 'use client'
 
-import { useState, useEffect } from 'react'
-import { motion, AnimatePresence } from 'framer-motion'
-import { FaEnvelope, FaEnvelopeOpen, FaReply, FaTrash, FaSearch, FaTimes, FaChevronLeft, FaChevronRight } from 'react-icons/fa'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import ApiService from '@/services/api'
+import { FaArrowLeft, FaEnvelope, FaRotateRight, FaTrashCan } from 'react-icons/fa6'
+import ApiService, { describeError } from '@/services/api'
+import type { Pagination } from '@/services/api'
+import { clearSession, getToken } from '@/lib/auth'
+import { useConfirm, useToast } from '@/components/admin/AdminProvider'
+import { AdminPage, EmptyState, Field, LoadingBlock, Notice } from '@/components/admin/ui'
+import type { ContactMessage } from '@/types'
 
-interface Message {
-  id: string
-  name: string
-  email: string
-  phone: string
-  subject: string
-  message: string
-  created_at: string
-  is_read: boolean
+const PAGE_SIZE = 10
+
+type Filter = 'all' | 'unread' | 'read'
+type Status = 'loading' | 'ready' | 'error'
+
+const FILTERS: { value: Filter; label: string }[] = [
+  { value: 'all', label: 'All' },
+  { value: 'unread', label: 'Unread' },
+  { value: 'read', label: 'Read' },
+]
+
+const filterToParam = (filter: Filter): boolean | undefined => (filter === 'all' ? undefined : filter === 'read')
+
+const shortDate = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
+const fullDate = new Intl.DateTimeFormat('en-GB', { dateStyle: 'full', timeStyle: 'short' })
+
+function formatDate(value: string, formatter: Intl.DateTimeFormat): string {
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? '' : formatter.format(date)
 }
 
-export default function AdminMessagesPage() {
-  const router = useRouter()
-  const [messages, setMessages] = useState<Message[]>([])
-  const [selectedMessage, setSelectedMessage] = useState<Message | null>(null)
-  const [showReplyModal, setShowReplyModal] = useState(false)
-  const [replyText, setReplyText] = useState('')
-  const [searchTerm, setSearchTerm] = useState('')
-  const [filter, setFilter] = useState<'all' | 'unread' | 'read'>('all')
-  const [loading, setLoading] = useState(true)
-  const [page, setPage] = useState(1)
-  const [pagination, setPagination] = useState<any>(null)
-  const [actionLoading, setActionLoading] = useState(false)
-  const [notification, setNotification] = useState<{ type: 'success' | 'error', message: string } | null>(null)
+type PageOutcome =
+  | { kind: 'unauthorized' }
+  | { kind: 'error'; message: string; unread: number | null }
+  | { kind: 'ok'; messages: ContactMessage[]; pagination: Pagination | null; unread: number | null }
 
-  const unreadCount = messages.filter(m => !m.is_read).length
+async function fetchMessagePage(token: string, page: number, filter: Filter): Promise<PageOutcome> {
+  const [list, count] = await Promise.all([
+    ApiService.getMessages(token, page, PAGE_SIZE, filterToParam(filter)),
+    ApiService.getUnreadCount(token),
+  ])
+  if (list.status === 401 || count.status === 401) return { kind: 'unauthorized' }
+
+  const unread = count.success && count.data ? count.data.count : null
+  if (!list.success || !list.data) return { kind: 'error', message: describeError(list), unread }
+  return { kind: 'ok', messages: list.data, pagination: list.pagination ?? null, unread }
+}
+
+export default function MessagesPage() {
+  const router = useRouter()
+  const toast = useToast()
+  const confirm = useConfirm()
+
+  const [filter, setFilter] = useState<Filter>('all')
+  const [page, setPage] = useState(1)
+  const [status, setStatus] = useState<Status>('loading')
+  const [errorMessage, setErrorMessage] = useState('')
+  const [messages, setMessages] = useState<ContactMessage[]>([])
+  const [pagination, setPagination] = useState<Pagination | null>(null)
+  const [unread, setUnread] = useState<number | null>(null)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [deletingId, setDeletingId] = useState<string | null>(null)
+
+  const requestId = useRef(0)
+  const restoreFocusId = useRef<string | null>(null)
+
+  const signOut = useCallback(() => {
+    clearSession()
+    router.replace('/login')
+  }, [router])
+
+  // Only the newest request may update the screen.
+  const fetchPage = useCallback(
+    (targetPage: number, targetFilter: Filter) => {
+      const token = getToken()
+      if (!token) {
+        router.replace('/login')
+        return
+      }
+
+      const current = ++requestId.current
+      fetchMessagePage(token, targetPage, targetFilter).then((outcome) => {
+        if (current !== requestId.current) return
+
+        if (outcome.kind === 'unauthorized') {
+          signOut()
+          return
+        }
+        if (outcome.unread !== null) setUnread(outcome.unread)
+
+        if (outcome.kind === 'error') {
+          setErrorMessage(outcome.message)
+          setStatus('error')
+          return
+        }
+
+        // The page we asked for no longer exists (e.g. the last message on it was deleted).
+        const totalPages = outcome.pagination?.totalPages ?? 1
+        if (targetPage > totalPages && totalPages >= 1) {
+          setPage(totalPages)
+          return
+        }
+
+        setMessages(outcome.messages)
+        setPagination(outcome.pagination)
+        setStatus('ready')
+      })
+    },
+    [router, signOut]
+  )
 
   useEffect(() => {
-    fetchMessages()
-  }, [page])
+    fetchPage(page, filter)
+  }, [fetchPage, page, filter])
 
-  const fetchMessages = async () => {
-    const token = localStorage.getItem('adminToken')
-    
+  // After "Back to inbox", put keyboard focus back on the row that was open.
+  useEffect(() => {
+    if (selectedId === null && restoreFocusId.current) {
+      document.getElementById(`message-row-${restoreFocusId.current}`)?.focus()
+      restoreFocusId.current = null
+    }
+  }, [selectedId])
+
+  const changeFilter = (next: Filter) => {
+    if (next === filter) return
+    setStatus('loading')
+    setSelectedId(null)
+    setFilter(next)
+    setPage(1)
+  }
+
+  const goToPage = (next: number) => {
+    setStatus('loading')
+    setSelectedId(null)
+    setPage(next)
+  }
+
+  const reload = () => {
+    setStatus('loading')
+    setSelectedId(null)
+    fetchPage(page, filter)
+  }
+
+  const selectMessage = async (message: ContactMessage) => {
+    setSelectedId(message.id)
+    if (message.isRead) return
+
+    const token = getToken()
     if (!token) {
-      router.push('/login')
+      router.replace('/login')
       return
     }
 
-    setLoading(true)
-    try {
-      const response = await ApiService.getMessages(token, page, 10)
-      console.log('Fetch messages response:', response)
-      
-      if (response.success) {
-        // Backend menggunakan snake_case
-        const messagesData = response.data || []
-        setMessages(messagesData)
-        setPagination(response.pagination || null)
-      } else {
-        showNotification('error', response.message || 'Failed to load messages')
-      }
-    } catch (error) {
-      console.error('Error fetching messages:', error)
-      showNotification('error', 'Network error. Please try again.')
-    } finally {
-      setLoading(false)
+    const setRead = (id: string, isRead: boolean) =>
+      setMessages((list) => list.map((item) => (item.id === id ? { ...item, isRead } : item)))
+
+    setRead(message.id, true)
+    setUnread((count) => (count === null ? count : Math.max(0, count - 1)))
+
+    const response = await ApiService.markAsRead(message.id, token)
+    if (response.success) return
+
+    setRead(message.id, false)
+    setUnread((count) => (count === null ? count : count + 1))
+    if (response.status === 401) {
+      signOut()
+      return
     }
+    toast.error(`Couldn’t mark the message as read. ${describeError(response)}`)
   }
 
-  const showNotification = (type: 'success' | 'error', message: string) => {
-    setNotification({ type, message })
-    setTimeout(() => setNotification(null), 3000)
+  const backToInbox = () => {
+    restoreFocusId.current = selectedId
+    setSelectedId(null)
   }
 
-  const handleMarkAsRead = async (id: string) => {
-    const token = localStorage.getItem('adminToken')
-    if (!token) return
-
-    // Update local state dulu agar UI langsung berubah
-    setMessages(prev => 
-      prev.map(msg => 
-        String(msg.id) === String(id) ? { ...msg, is_read: true } : msg
-      )
-    )
-    if (selectedMessage && String(selectedMessage.id) === String(id)) {
-      setSelectedMessage(prev => prev ? { ...prev, is_read: true } : null)
-    }
-
-    // Kirim ke backend - PUT tanpa body
-    try {
-      const response = await ApiService.markAsRead(id, token)
-      console.log('Mark as read response:', response)
-      
-      if (!response.success) {
-        console.warn('Backend rejected mark as read:', response)
-      }
-    } catch (error) {
-      console.error('Error marking as read:', error)
-      // UI sudah diupdate, backend akan sync nanti
-    }
-  }
-
-  const handleDelete = async (id: string) => {
-    const token = localStorage.getItem('adminToken')
-    if (!token) return
-
-    if (!confirm('Are you sure you want to delete this message?')) return
-
-    setActionLoading(true)
-    try {
-      const response = await ApiService.deleteMessage(id, token)
-      console.log('Delete response:', response)
-      
-      if (response.success) {
-        setMessages(prev => prev.filter(msg => String(msg.id) !== String(id)))
-        if (selectedMessage && String(selectedMessage.id) === String(id)) {
-          setSelectedMessage(null)
-        }
-        showNotification('success', 'Message deleted successfully')
-      } else {
-        showNotification('error', response.message || 'Failed to delete message')
-      }
-    } catch (error) {
-      console.error('Error deleting message:', error)
-      showNotification('error', 'Failed to delete message')
-    } finally {
-      setActionLoading(false)
-    }
-  }
-
-  const handleReply = async () => {
-    const token = localStorage.getItem('adminToken')
-    if (!token || !selectedMessage || !replyText.trim()) return
-
-    setActionLoading(true)
-    try {
-      const response = await ApiService.replyToMessage(selectedMessage.id, replyText, token)
-      console.log('Reply response:', response)
-      
-      if (response.success) {
-        setShowReplyModal(false)
-        setReplyText('')
-        showNotification('success', 'Reply sent successfully!')
-      } else {
-        showNotification('error', response.message || 'Failed to send reply')
-      }
-    } catch (error) {
-      console.error('Error sending reply:', error)
-      showNotification('error', 'Failed to send reply. Please try again.')
-    } finally {
-      setActionLoading(false)
-    }
-  }
-
-  const filteredMessages = messages.filter(msg => {
-    const matchesSearch = 
-      msg.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      msg.email.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      msg.subject.toLowerCase().includes(searchTerm.toLowerCase())
-    
-    const matchesFilter = 
-      filter === 'all' || 
-      (filter === 'unread' && !msg.is_read) || 
-      (filter === 'read' && msg.is_read)
-    
-    return matchesSearch && matchesFilter
-  })
-
-  const formatDate = (dateString: string) => {
-    if (!dateString) return 'Unknown date'
-    const date = new Date(dateString)
-    return date.toLocaleDateString('id-ID', {
-      year: 'numeric',
-      month: 'long',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit'
+  const deleteMessage = async (message: ContactMessage) => {
+    if (deletingId) return
+    const ok = await confirm({
+      title: 'Delete this message?',
+      message: `The message from ${message.name || 'this sender'} will be permanently deleted. This can’t be undone.`,
+      confirmLabel: 'Delete',
+      danger: true,
     })
+    if (!ok) return
+
+    const token = getToken()
+    if (!token) {
+      router.replace('/login')
+      return
+    }
+
+    setDeletingId(message.id)
+    try {
+      const response = await ApiService.deleteMessage(message.id, token)
+      if (response.status === 401) {
+        signOut()
+        return
+      }
+      if (!response.success) {
+        toast.error(`Couldn’t delete the message. ${describeError(response)}`)
+        return
+      }
+
+      setMessages((list) => list.filter((item) => item.id !== message.id))
+      setPagination((current) => (current ? { ...current, total: Math.max(0, current.total - 1) } : current))
+      if (!message.isRead) setUnread((count) => (count === null ? count : Math.max(0, count - 1)))
+      setSelectedId((current) => (current === message.id ? null : current))
+      toast.success('Message deleted.')
+
+      // Pull in the next message so the page stays full.
+      fetchPage(page, filter)
+    } finally {
+      setDeletingId(null)
+    }
   }
 
-  if (loading && messages.length === 0) {
-    return (
-      <div className="pt-16 min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600 mx-auto"></div>
-          <p className="mt-4 text-gray-600 dark:text-gray-400">Loading messages...</p>
-        </div>
-      </div>
-    )
+  const sendReply = async (message: ContactMessage, text: string): Promise<boolean> => {
+    const token = getToken()
+    if (!token) {
+      router.replace('/login')
+      return false
+    }
+
+    const response = await ApiService.replyToMessage(message.id, text, token)
+    if (response.status === 401) {
+      signOut()
+      return false
+    }
+    if (!response.success) {
+      toast.error(`Reply not sent. ${describeError(response)}`)
+      return false
+    }
+
+    setMessages((list) => list.map((item) => (item.id === message.id ? { ...item, replied: true } : item)))
+    if (response.data?.emailSent) {
+      toast.success(`Reply emailed to ${message.email}.`)
+    } else {
+      toast.info(
+        `Reply saved, but no email was sent because the server has no mail configured. Write to ${message.email} from your own email app.`
+      )
+    }
+    return true
   }
+
+  const selected = messages.find((item) => item.id === selectedId) ?? null
+  const description =
+    unread === null ? 'Everything sent through your contact form.' : unread === 0 ? 'Nothing unread.' : `${unread} unread`
 
   return (
-    <div className="pt-16 min-h-screen bg-gray-50 dark:bg-gray-900">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        {/* Notification */}
-        <AnimatePresence>
-          {notification && (
-            <motion.div
-              initial={{ opacity: 0, y: -20 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -20 }}
-              className={`fixed top-20 right-4 z-50 px-6 py-3 rounded-lg shadow-lg ${
-                notification.type === 'success' 
-                  ? 'bg-green-600 text-white' 
-                  : 'bg-red-600 text-white'
-              }`}
-            >
-              {notification.message}
-            </motion.div>
-          )}
-        </AnimatePresence>
-
-        {/* Header */}
-        <div className="mb-8">
-          <div className="flex items-center justify-between mb-4">
-            <h1 className="text-3xl font-bold text-gray-900 dark:text-white">Messages</h1>
-            <div className="flex items-center space-x-4">
-              <span className="bg-indigo-100 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300 px-3 py-1 rounded-full text-sm font-medium">
-                {unreadCount} unread
-              </span>
-              <button
-                onClick={fetchMessages}
-                className="text-gray-600 dark:text-gray-400 hover:text-indigo-600 dark:hover:text-indigo-400"
-                title="Refresh"
-              >
-                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                </svg>
-              </button>
-            </div>
-          </div>
-          
-          {/* Search and Filter */}
-          <div className="flex flex-col sm:flex-row gap-4">
-            <div className="flex-1 relative">
-              <FaSearch className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400" />
+    <AdminPage
+      title="Messages"
+      description={description}
+      width="max-w-6xl"
+      actions={
+        <button type="button" onClick={reload} disabled={status === 'loading'} className="btn btn-secondary">
+          <FaRotateRight aria-hidden />
+          Refresh
+        </button>
+      }
+    >
+      <fieldset className="mb-6 min-w-0">
+        <legend className="sr-only">Filter messages</legend>
+        <div className="inline-flex rounded-sm border border-line bg-surface p-0.5">
+          {FILTERS.map((item) => (
+            <label key={item.value} className="relative cursor-pointer">
               <input
-                type="text"
-                placeholder="Search messages..."
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                className="w-full pl-10 pr-4 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-indigo-500 focus:border-indigo-500 bg-white dark:bg-gray-800 text-gray-900 dark:text-white"
+                type="radio"
+                name="message-filter"
+                value={item.value}
+                checked={filter === item.value}
+                onChange={() => changeFilter(item.value)}
+                className="peer sr-only"
               />
-            </div>
-            <div className="flex gap-2">
-              {(['all', 'unread', 'read'] as const).map((f) => (
-                <button
-                  key={f}
-                  onClick={() => setFilter(f)}
-                  className={`px-4 py-2 rounded-lg text-sm font-medium capitalize transition-colors ${
-                    filter === f
-                      ? 'bg-indigo-600 text-white'
-                      : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700'
-                  }`}
-                >
-                  {f}
-                </button>
-              ))}
-            </div>
-          </div>
+              <span className="grid min-h-11 min-w-20 place-items-center rounded-sm px-4 text-sm font-medium text-muted transition-colors peer-checked:bg-ink peer-checked:text-paper peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent hover:text-ink peer-checked:hover:text-paper">
+                {item.label}
+              </span>
+            </label>
+          ))}
         </div>
+      </fieldset>
 
-        {/* Messages List */}
-        {filteredMessages.length === 0 ? (
-          <div className="text-center py-12">
-            <FaEnvelope className="w-16 h-16 text-gray-400 mx-auto mb-4" />
-            <p className="text-gray-600 dark:text-gray-400">No messages found</p>
-          </div>
-        ) : (
-          <div className="space-y-4">
-            {filteredMessages.map((message) => (
-              <motion.div
-                key={message.id}
-                initial={{ opacity: 0, y: 20 }}
-                animate={{ opacity: 1, y: 0 }}
-                className={`bg-white dark:bg-gray-800 rounded-xl shadow-sm hover:shadow-md transition-all cursor-pointer ${
-                  !message.is_read ? 'border-l-4 border-indigo-600 dark:border-indigo-400' : ''
-                }`}
-                onClick={() => {
-                  setSelectedMessage(message)
-                  if (!message.is_read) {
-                    handleMarkAsRead(message.id)
-                  }
-                }}
-              >
-                <div className="p-6">
-                  <div className="flex items-start justify-between">
-                    <div className="flex items-start space-x-3 flex-1">
-                      <div className={`w-10 h-10 rounded-full flex items-center justify-center ${
-                        message.is_read ? 'bg-gray-100 dark:bg-gray-700' : 'bg-indigo-100 dark:bg-indigo-900/30'
-                      }`}>
-                        {message.is_read ? (
-                          <FaEnvelopeOpen className="text-gray-500 dark:text-gray-400" />
-                        ) : (
-                          <FaEnvelope className="text-indigo-600 dark:text-indigo-400" />
-                        )}
-                      </div>
-                      <div className="flex-1">
-                        <div className="flex items-center justify-between">
-                          <h3 className="font-semibold text-gray-900 dark:text-white">
-                            {message.name}
-                            {!message.is_read && (
-                              <span className="ml-2 inline-block w-2 h-2 bg-indigo-600 dark:bg-indigo-400 rounded-full"></span>
-                            )}
-                          </h3>
-                          <span className="text-sm text-gray-500 dark:text-gray-400">
-                            {formatDate(message.created_at)}
-                          </span>
-                        </div>
-                        <p className="text-gray-600 dark:text-gray-400 text-sm">{message.email}</p>
-                        <p className="text-gray-900 dark:text-white font-medium mt-1">{message.subject}</p>
-                        <p className="text-gray-600 dark:text-gray-400 text-sm mt-2 line-clamp-2">
-                          {message.message}
-                        </p>
-                      </div>
-                    </div>
-                    <div className="flex items-center space-x-2 ml-4">
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          setSelectedMessage(message)
-                          setShowReplyModal(true)
-                        }}
-                        className="p-2 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 rounded-lg transition-colors"
-                        title="Reply"
-                      >
-                        <FaReply />
-                      </button>
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          handleDelete(message.id)
-                        }}
-                        className="p-2 text-red-600 hover:bg-red-50 dark:hover:bg-red-900/30 rounded-lg transition-colors"
-                        title="Delete"
-                        disabled={actionLoading}
-                      >
-                        <FaTrash />
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </motion.div>
-            ))}
-          </div>
-        )}
+      {status === 'loading' && <LoadingBlock label="Loading messages…" />}
 
-        {/* Pagination */}
-        {pagination && pagination.totalPages > 1 && (
-          <div className="flex justify-center items-center space-x-4 mt-8">
-            <button
-              onClick={() => setPage(prev => Math.max(prev - 1, 1))}
-              disabled={page === 1}
-              className="p-2 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-700 disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              <FaChevronLeft />
+      {status === 'error' && (
+        <div className="space-y-4">
+          <Notice kind="error" title="Couldn’t load messages">
+            <p className="break-words">{errorMessage}</p>
+          </Notice>
+          <button type="button" onClick={reload} className="btn btn-primary">
+            Retry
+          </button>
+        </div>
+      )}
+
+      {status === 'ready' && messages.length === 0 && (
+        <EmptyState title={filter === 'all' ? 'Your inbox is empty' : `No ${filter} messages`}>
+          {filter === 'all' ? (
+            <p>Messages sent through the contact form on your site will show up here.</p>
+          ) : (
+            <button type="button" onClick={() => changeFilter('all')} className="btn btn-secondary mt-2">
+              Show all messages
             </button>
-            <span className="text-gray-700 dark:text-gray-300">
-              Page {page} of {pagination.totalPages}
-            </span>
-            <button
-              onClick={() => setPage(prev => Math.min(prev + 1, pagination.totalPages))}
-              disabled={page === pagination.totalPages}
-              className="p-2 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-700 disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              <FaChevronRight />
-            </button>
-          </div>
-        )}
-
-        {/* Message Detail Modal */}
-        <AnimatePresence>
-          {selectedMessage && !showReplyModal && (
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              className="fixed inset-0 bg-black bg-opacity-50 dark:bg-opacity-70 flex items-center justify-center p-4 z-50"
-              onClick={() => setSelectedMessage(null)}
-            >
-              <motion.div
-                initial={{ scale: 0.9, opacity: 0 }}
-                animate={{ scale: 1, opacity: 1 }}
-                exit={{ scale: 0.9, opacity: 0 }}
-                className="bg-white dark:bg-gray-800 rounded-xl shadow-2xl max-w-2xl w-full max-h-[80vh] overflow-y-auto"
-                onClick={(e) => e.stopPropagation()}
-              >
-                <div className="p-6">
-                  <div className="flex justify-between items-start mb-4">
-                    <div className="flex-1">
-                      <h2 className="text-2xl font-bold text-gray-900 dark:text-white mb-2">
-                        {selectedMessage.subject}
-                      </h2>
-                      <div className="space-y-1">
-                        <p className="text-gray-600 dark:text-gray-400">
-                          <span className="font-semibold">From:</span> {selectedMessage.name}
-                        </p>
-                        <p className="text-gray-600 dark:text-gray-400">
-                          <span className="font-semibold">Email:</span> {selectedMessage.email}
-                        </p>
-                        {selectedMessage.phone && (
-                          <p className="text-gray-600 dark:text-gray-400">
-                            <span className="font-semibold">Phone:</span> {selectedMessage.phone}
-                          </p>
-                        )}
-                        <p className="text-gray-500 dark:text-gray-500 text-sm">
-                          {formatDate(selectedMessage.created_at)}
-                        </p>
-                      </div>
-                    </div>
-                    <button
-                      onClick={() => setSelectedMessage(null)}
-                      className="p-2 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg transition-colors"
-                      aria-label="Close"
-                    >
-                      <FaTimes className="text-gray-500 dark:text-gray-400 text-xl" />
-                    </button>
-                  </div>
-                  <div className="border-t border-gray-200 dark:border-gray-700 pt-4">
-                    <p className="text-gray-700 dark:text-gray-300 whitespace-pre-wrap">
-                      {selectedMessage.message}
-                    </p>
-                  </div>
-                  <div className="mt-6 flex space-x-4">
-                    <button
-                      onClick={() => setShowReplyModal(true)}
-                      className="flex-1 bg-indigo-600 text-white px-4 py-2 rounded-lg hover:bg-indigo-700 transition-colors flex items-center justify-center"
-                    >
-                      <FaReply className="mr-2" />
-                      Reply
-                    </button>
-                    <button
-                      onClick={() => handleDelete(selectedMessage.id)}
-                      className="flex-1 bg-red-600 text-white px-4 py-2 rounded-lg hover:bg-red-700 transition-colors flex items-center justify-center"
-                      disabled={actionLoading}
-                    >
-                      <FaTrash className="mr-2" />
-                      Delete
-                    </button>
-                  </div>
-                </div>
-              </motion.div>
-            </motion.div>
           )}
-        </AnimatePresence>
+        </EmptyState>
+      )}
 
-        {/* Reply Modal */}
-        <AnimatePresence>
-          {showReplyModal && selectedMessage && (
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              className="fixed inset-0 bg-black bg-opacity-50 dark:bg-opacity-70 flex items-center justify-center p-4 z-50"
-              onClick={() => setShowReplyModal(false)}
-            >
-              <motion.div
-                initial={{ scale: 0.9, opacity: 0 }}
-                animate={{ scale: 1, opacity: 1 }}
-                exit={{ scale: 0.9, opacity: 0 }}
-                className="bg-white dark:bg-gray-800 rounded-xl shadow-2xl max-w-2xl w-full"
-                onClick={(e) => e.stopPropagation()}
-              >
-                <div className="p-6">
-                  <div className="flex justify-between items-start mb-4">
-                    <div>
-                      <h3 className="text-xl font-bold text-gray-900 dark:text-white">
-                        Reply to {selectedMessage.name}
-                      </h3>
-                      <p className="text-gray-600 dark:text-gray-400">{selectedMessage.email}</p>
-                    </div>
-                    <button
-                      onClick={() => setShowReplyModal(false)}
-                      className="p-2 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg transition-colors"
-                      aria-label="Close"
-                    >
-                      <FaTimes className="text-gray-500 dark:text-gray-400 text-xl" />
-                    </button>
-                  </div>
-                  <div className="mb-4 p-4 bg-gray-50 dark:bg-gray-700 rounded-lg">
-                    <p className="text-sm text-gray-500 dark:text-gray-400 mb-2">Original message:</p>
-                    <p className="text-gray-700 dark:text-gray-300">{selectedMessage.message}</p>
-                  </div>
-                  <textarea
-                    value={replyText}
-                    onChange={(e) => setReplyText(e.target.value)}
-                    rows={6}
-                    className="w-full px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-indigo-500 focus:border-indigo-500 bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
-                    placeholder="Write your reply..."
-                  />
-                  <div className="mt-4 flex space-x-4">
-                    <button
-                      onClick={handleReply}
-                      disabled={actionLoading || !replyText.trim()}
-                      className="flex-1 bg-indigo-600 text-white px-4 py-2 rounded-lg hover:bg-indigo-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                    >
-                      {actionLoading ? 'Sending...' : 'Send Reply'}
-                    </button>
-                    <button
-                      onClick={() => setShowReplyModal(false)}
-                      className="flex-1 bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-300 px-4 py-2 rounded-lg hover:bg-gray-300 dark:hover:bg-gray-600 transition-colors"
-                    >
-                      Cancel
-                    </button>
-                  </div>
+      {status === 'ready' && messages.length > 0 && (
+        <div className="grid gap-6 lg:grid-cols-5 lg:items-start">
+          <section aria-label="Message list" className={`min-w-0 lg:sticky lg:top-20 lg:col-span-2 ${selected ? 'hidden lg:block' : ''}`}>
+            <ul className="card divide-y divide-line overflow-hidden lg:max-h-[max(24rem,calc(100dvh-16rem))] lg:overflow-y-auto">
+              {messages.map((message) => (
+                <MessageRow
+                  key={message.id}
+                  message={message}
+                  selected={message.id === selectedId}
+                  onSelect={() => selectMessage(message)}
+                />
+              ))}
+            </ul>
+
+            {pagination && (
+              <nav aria-label="Pagination" className="mt-4 flex items-center justify-between gap-3">
+                <button
+                  type="button"
+                  onClick={() => goToPage(page - 1)}
+                  disabled={page <= 1}
+                  className="btn btn-secondary"
+                >
+                  Previous
+                </button>
+                <p className="font-mono text-xs text-muted" aria-live="polite">
+                  Page {page} of {Math.max(1, pagination.totalPages)}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => goToPage(page + 1)}
+                  disabled={page >= pagination.totalPages}
+                  className="btn btn-secondary"
+                >
+                  Next
+                </button>
+              </nav>
+            )}
+          </section>
+
+          <section aria-label="Selected message" className={`min-w-0 lg:col-span-3 ${selected ? '' : 'hidden lg:block'}`}>
+            {selected ? (
+              <MessageDetail
+                key={selected.id}
+                message={selected}
+                deleting={deletingId === selected.id}
+                onBack={backToInbox}
+                onDelete={() => deleteMessage(selected)}
+                onReply={(text) => sendReply(selected, text)}
+              />
+            ) : (
+              <div className="card grid min-h-64 place-items-center px-6 py-12 text-center">
+                <div>
+                  <FaEnvelope aria-hidden className="mx-auto text-2xl text-muted" />
+                  <p className="mt-3 font-display text-xl text-ink">Select a message</p>
+                  <p className="mt-1 text-sm text-muted">Choose one from the list to read and reply.</p>
                 </div>
-              </motion.div>
-            </motion.div>
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+    </AdminPage>
+  )
+}
+
+function MessageRow({
+  message,
+  selected,
+  onSelect,
+}: {
+  message: ContactMessage
+  selected: boolean
+  onSelect: () => void
+}) {
+  const unread = !message.isRead
+  return (
+    <li>
+      <button
+        type="button"
+        id={`message-row-${message.id}`}
+        onClick={onSelect}
+        aria-current={selected ? 'true' : undefined}
+        className={`block min-h-16 w-full border-l-2 px-4 py-3 text-left transition-colors hover:bg-paper ${
+          selected ? 'border-l-accent bg-paper' : 'border-l-transparent'
+        }`}
+      >
+        <span className="flex items-baseline justify-between gap-3">
+          <span className="flex min-w-0 items-center gap-2">
+            {unread && (
+              <>
+                <span aria-hidden className="h-2 w-2 shrink-0 rounded-full bg-accent" />
+                <span className="sr-only">Unread:</span>
+              </>
+            )}
+            <span className={`truncate ${unread ? 'font-semibold text-ink' : 'text-ink'}`}>{message.name || 'Unknown sender'}</span>
+          </span>
+          <time dateTime={message.createdAt} className="shrink-0 font-mono text-xs text-muted">
+            {formatDate(message.createdAt, shortDate)}
+          </time>
+        </span>
+        <span className="mt-0.5 flex items-center justify-between gap-3">
+          <span className={`block min-w-0 truncate text-sm ${unread ? 'text-ink' : 'text-muted'}`}>
+            {message.subject || '(No subject)'}
+          </span>
+          {message.replied && <span className="eyebrow shrink-0 text-ok">Replied</span>}
+        </span>
+      </button>
+    </li>
+  )
+}
+
+function MessageDetail({
+  message,
+  deleting,
+  onBack,
+  onDelete,
+  onReply,
+}: {
+  message: ContactMessage
+  deleting: boolean
+  onBack: () => void
+  onDelete: () => void
+  onReply: (text: string) => Promise<boolean>
+}) {
+  const ref = useRef<HTMLElement>(null)
+  const [replying, setReplying] = useState(false)
+  const [text, setText] = useState('')
+  const [sending, setSending] = useState(false)
+
+  // On small screens the list is replaced by this view: bring it into view and move focus here.
+  useEffect(() => {
+    if (window.matchMedia('(min-width: 1024px)').matches) return
+    ref.current?.scrollIntoView({ block: 'start' })
+    ref.current?.focus({ preventScroll: true })
+  }, [])
+
+  const submit = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const body = text.trim()
+    if (!body || sending) return
+
+    setSending(true)
+    try {
+      const ok = await onReply(body)
+      if (ok) {
+        setText('')
+        setReplying(false)
+      }
+    } finally {
+      setSending(false)
+    }
+  }
+
+  const subject = message.subject || '(No subject)'
+  const mailto = `mailto:${message.email}?subject=${encodeURIComponent(`Re: ${message.subject || 'Your message'}`)}`
+  const tel = message.phone ? `tel:${message.phone.replace(/[^\d+]/g, '')}` : ''
+
+  return (
+    <article ref={ref} tabIndex={-1} aria-labelledby="message-subject" className="card p-4 outline-none sm:p-8">
+      <button type="button" onClick={onBack} className="eyebrow -mt-2 mb-4 inline-flex min-h-11 items-center gap-2 hover:text-accent lg:hidden">
+        <FaArrowLeft aria-hidden className="text-[0.7rem]" />
+        Back to inbox
+      </button>
+
+      <header>
+        <h2 id="message-subject" className="font-display text-2xl leading-snug break-words text-ink sm:text-3xl">
+          {subject}
+        </h2>
+        <dl className="mt-5 grid grid-cols-[4.5rem_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
+          <dt className="eyebrow pt-0.5">From</dt>
+          <dd className="break-words text-ink">{message.name || 'Unknown sender'}</dd>
+          <dt className="eyebrow pt-0.5">Email</dt>
+          <dd className="break-all">
+            <a href={`mailto:${message.email}`} className="link">
+              {message.email}
+            </a>
+          </dd>
+          {tel && (
+            <>
+              <dt className="eyebrow pt-0.5">Phone</dt>
+              <dd className="break-words">
+                <a href={tel} className="link">
+                  {message.phone}
+                </a>
+              </dd>
+            </>
           )}
-        </AnimatePresence>
+          <dt className="eyebrow pt-0.5">Received</dt>
+          <dd className="text-muted">
+            <time dateTime={message.createdAt}>{formatDate(message.createdAt, fullDate)}</time>
+          </dd>
+        </dl>
+        {message.replied && <p className="eyebrow mt-4 text-ok">Replied</p>}
+      </header>
+
+      <div className="mt-6 border-t border-line pt-6 leading-relaxed break-words whitespace-pre-wrap text-ink">{message.message}</div>
+
+      <div className="mt-8 flex flex-col gap-2 sm:flex-row sm:flex-wrap">
+        <button
+          type="button"
+          onClick={() => setReplying((open) => !open)}
+          aria-expanded={replying}
+          aria-controls="reply-form"
+          className="btn btn-primary"
+        >
+          {replying ? 'Cancel reply' : 'Reply'}
+        </button>
+        <a href={mailto} className="btn btn-secondary text-center whitespace-normal">
+          Reply via your email app
+        </a>
+        <button type="button" onClick={onDelete} disabled={deleting} className="btn btn-danger sm:ml-auto">
+          <FaTrashCan aria-hidden />
+          {deleting ? 'Deleting…' : 'Delete'}
+        </button>
       </div>
-    </div>
+
+      {replying && (
+        <form id="reply-form" onSubmit={submit} className="mt-6 space-y-4 border-t border-line pt-6">
+          <Field label="Your reply" htmlFor="reply-text" hint={`Addressed to ${message.email}.`}>
+            <textarea
+              id="reply-text"
+              rows={7}
+              value={text}
+              onChange={(event) => setText(event.target.value)}
+              disabled={sending}
+              autoFocus
+              className="input"
+            />
+          </Field>
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <button type="submit" disabled={sending || !text.trim()} className="btn btn-primary">
+              {sending ? 'Sending…' : 'Send reply'}
+            </button>
+            <button type="button" onClick={() => setReplying(false)} disabled={sending} className="btn btn-ghost">
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
+    </article>
   )
 }

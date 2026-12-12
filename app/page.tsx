@@ -1,57 +1,60 @@
-'use client'
-
-import { useState, useEffect } from 'react'
-import Hero from '@/components/Hero'
 import About from '@/components/About'
-import Skills from '@/components/Skills'
+import ContactCta from '@/components/ContactCta'
 import Experience from '@/components/Experience'
+import Hero from '@/components/Hero'
 import Projects from '@/components/Projects'
-import SocialLinks from '@/components/SocialLinks'
-import ApiService from '@/services/api'
-import { dummyData } from '@/data/dummyData'
+import Section from '@/components/Section'
+import Skills from '@/components/Skills'
+import { SITE_URL } from '@/lib/config'
+import { getPortfolio } from '@/lib/portfolio'
+import { getAvailableSections, type SectionId } from '@/lib/sections'
+import { safeUrl } from '@/lib/text'
+import type { PortfolioData } from '@/types'
 
-export default function Home() {
-  const [portfolioData, setPortfolioData] = useState(dummyData)
-  const [loading, setLoading] = useState(true)
+// Must be a literal for Next to read it. Keep in sync with REVALIDATE_SECONDS in lib/portfolio.ts.
+export const revalidate = 60
 
-  useEffect(() => {
-    fetchPortfolioData()
-  }, [])
+const SECTIONS: Record<SectionId, { title: string; render: (data: PortfolioData) => React.ReactNode }> = {
+  about: { title: 'About', render: (data) => <About data={data} /> },
+  skills: { title: 'Skills', render: (data) => <Skills data={data} /> },
+  experience: { title: 'Experience', render: (data) => <Experience data={data} /> },
+  projects: { title: 'Selected work', render: (data) => <Projects data={data} /> },
+}
 
-  const fetchPortfolioData = async () => {
-    try {
-      const response = await ApiService.getPortfolio()
-      
-      if (response.success && response.data) {
-        setPortfolioData(response.data)
-      }
-    } catch (error) {
-      console.error('Error fetching portfolio:', error)
-      // Gunakan dummy data sebagai fallback
-    } finally {
-      setLoading(false)
-    }
-  }
+export default async function Home() {
+  const data = await getPortfolio()
+  const sections = getAvailableSections(data)
+  const { profile, socialLinks } = data
 
-  if (loading) {
-    return (
-      <div className="pt-16 min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600 mx-auto"></div>
-          <p className="mt-4 text-gray-600 dark:text-gray-400">Loading...</p>
-        </div>
-      </div>
-    )
+  const jsonLd = {
+    '@context': 'https://schema.org',
+    '@type': 'Person',
+    name: profile.name,
+    jobTitle: profile.title || undefined,
+    description: profile.bio || undefined,
+    url: SITE_URL,
+    email: profile.email ? `mailto:${profile.email}` : undefined,
+    address: profile.location ? { '@type': 'PostalAddress', addressLocality: profile.location } : undefined,
+    sameAs: socialLinks.map((link) => safeUrl(link.url)).filter(Boolean),
   }
 
   return (
-    <div className="pt-16">
-      <Hero data={portfolioData} />
-      <About data={portfolioData} />
-      <Skills data={portfolioData} />
-      <Experience data={portfolioData} />
-      <Projects data={portfolioData} />
-      <SocialLinks data={portfolioData} />
-    </div>
+    <>
+      <script
+        type="application/ld+json"
+        // `<` is escaped so stored text can never close the script tag.
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd).replace(/</g, '\\u003c') }}
+      />
+
+      <Hero data={data} />
+
+      {sections.map((id, index) => (
+        <Section key={id} id={id} index={String(index + 1).padStart(2, '0')} title={SECTIONS[id].title}>
+          {SECTIONS[id].render(data)}
+        </Section>
+      ))}
+
+      <ContactCta data={data} />
+    </>
   )
 }

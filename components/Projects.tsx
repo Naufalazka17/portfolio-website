@@ -1,84 +1,71 @@
-'use client'
+import { FaArrowUpRightFromSquare, FaGithub } from 'react-icons/fa6'
+import ProjectImage from '@/components/ProjectImage'
+import { safeUrl } from '@/lib/text'
+import type { PortfolioData } from '@/types'
 
-import { motion } from 'framer-motion'
-import Image from 'next/image'
-import { PortfolioData } from '@/types'
-import { FaGithub, FaExternalLinkAlt } from 'react-icons/fa'
-
-interface ProjectsProps {
-  data: PortfolioData
-}
-
-export default function Projects({ data }: ProjectsProps) {
-  const { projects } = data
-
+export default function Projects({ data }: { data: PortfolioData }) {
   return (
-    <section id="projects" className="py-20 bg-white dark:bg-gray-900">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          whileInView={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.6 }}
-          className="text-center mb-12"
-        >
-          <h2 className="text-4xl font-bold text-gray-900 dark:text-white mb-4">My Projects</h2>
-          <div className="w-24 h-1 bg-indigo-600 dark:bg-indigo-400 mx-auto"></div>
-        </motion.div>
+    <ul className="grid gap-6 md:grid-cols-2">
+      {data.projects.map((project) => {
+        const liveUrl = safeUrl(project.liveUrl)
+        const githubUrl = safeUrl(project.githubUrl)
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-          {projects.map((project, index) => (
-            <motion.div
-              key={project.id}
-              initial={{ opacity: 0, y: 30 }}
-              whileInView={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.6, delay: index * 0.1 }}
-              className="bg-white dark:bg-gray-800 rounded-lg shadow-md overflow-hidden hover:shadow-xl transition-shadow"
-            >
-              <div className="relative h-48 bg-gradient-to-br from-indigo-100 to-purple-100 dark:from-gray-700 dark:to-gray-600">
-                <div className="absolute inset-0 flex items-center justify-center">
-                  <span className="text-4xl">🚀</span>
-                </div>
-              </div>
-              <div className="p-6">
-                <h3 className="text-xl font-semibold text-gray-900 dark:text-white mb-2">
-                  {project.title}
-                </h3>
-                <p className="text-gray-600 dark:text-gray-300 mb-4">{project.description}</p>
-                <div className="flex flex-wrap gap-2 mb-4">
+        return (
+          <li key={project.id} className="group flex min-w-0 flex-col border border-line bg-surface transition-colors hover:border-ink/40">
+            <div className="aspect-[16/10] overflow-hidden border-b border-line bg-paper">
+              <ProjectImage src={project.image} title={project.title} />
+            </div>
+
+            <div className="flex flex-1 flex-col p-5 sm:p-6">
+              {project.featured && <p className="eyebrow mb-2 text-accent">Featured</p>}
+              <h3 className="font-display text-2xl leading-tight text-ink">{project.title}</h3>
+
+              {project.description && (
+                <p className="mt-3 line-clamp-4 leading-relaxed text-muted">{project.description}</p>
+              )}
+
+              {project.technologies.length > 0 && (
+                <ul aria-label="Technologies" className="mt-4 flex flex-wrap gap-1.5">
                   {project.technologies.map((tech) => (
-                    <span
-                      key={tech}
-                      className="bg-indigo-100 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300 px-3 py-1 rounded-full text-sm"
-                    >
+                    <li key={tech} className="border border-line px-2 py-1 font-mono text-xs text-muted">
                       {tech}
-                    </span>
+                    </li>
                   ))}
+                </ul>
+              )}
+
+              {(liveUrl || githubUrl) && (
+                <div className="mt-auto flex flex-wrap gap-x-6 pt-5">
+                  {liveUrl && (
+                    <a
+                      href={liveUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex min-h-11 items-center gap-2 text-sm font-medium text-ink hover:text-accent"
+                    >
+                      Live site
+                      <FaArrowUpRightFromSquare aria-hidden className="size-3" />
+                      <span className="sr-only">(opens in a new tab)</span>
+                    </a>
+                  )}
+                  {githubUrl && (
+                    <a
+                      href={githubUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex min-h-11 items-center gap-2 text-sm font-medium text-ink hover:text-accent"
+                    >
+                      <FaGithub aria-hidden className="size-3.5" />
+                      Source
+                      <span className="sr-only">(opens in a new tab)</span>
+                    </a>
+                  )}
                 </div>
-                <div className="flex space-x-4">
-                  <a
-                    href={project.liveUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="flex items-center text-indigo-600 dark:text-indigo-400 hover:text-indigo-700 dark:hover:text-indigo-300"
-                  >
-                    <FaExternalLinkAlt className="mr-2" />
-                    Live Demo
-                  </a>
-                  <a
-                    href={project.githubUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="flex items-center text-gray-700 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white"
-                  >
-                    <FaGithub className="mr-2" />
-                    Source Code
-                  </a>
-                </div>
-              </div>
-            </motion.div>
-          ))}
-        </div>
-      </div>
-    </section>
+              )}
+            </div>
+          </li>
+        )
+      })}
+    </ul>
   )
 }

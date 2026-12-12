@@ -1,160 +1,223 @@
 'use client'
 
-import { useState } from 'react'
-import ApiService from '@/services/api'
+import { useRef, useState } from 'react'
+import ApiService, { describeError } from '@/services/api'
+
+interface FormValues {
+  name: string
+  email: string
+  phone: string
+  subject: string
+  message: string
+  website: string // honeypot
+}
+
+type FieldErrors = Partial<Record<keyof FormValues, string>>
+
+const EMPTY: FormValues = { name: '', email: '', phone: '', subject: '', message: '', website: '' }
+const MESSAGE_LIMIT = 5000
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+
+function validate(values: FormValues): FieldErrors {
+  const errors: FieldErrors = {}
+  if (!values.name.trim()) errors.name = 'Please tell me your name.'
+  if (!values.email.trim()) errors.email = 'Please enter your email address.'
+  else if (!EMAIL_PATTERN.test(values.email.trim())) errors.email = 'That email address doesn’t look right.'
+  if (!values.subject.trim()) errors.subject = 'Please add a subject.'
+  if (!values.message.trim()) errors.message = 'Please write a message.'
+  else if (values.message.length > MESSAGE_LIMIT) errors.message = `Please keep it under ${MESSAGE_LIMIT} characters.`
+  return errors
+}
+
+function ErrorText({ id, children }: { id: string; children?: string }) {
+  if (!children) return null
+  return (
+    <p id={id} className="mt-1.5 text-sm text-danger">
+      {children}
+    </p>
+  )
+}
 
 export default function ContactForm() {
-  const [formData, setFormData] = useState({
-    name: '',
-    email: '',
-    phone: '',
-    subject: '',
-    message: ''
-  })
-  const [isSubmitting, setIsSubmitting] = useState(false)
-  const [submitStatus, setSubmitStatus] = useState<'idle' | 'success' | 'error'>('idle')
-  const [errorMessage, setErrorMessage] = useState('')
+  const [values, setValues] = useState<FormValues>(EMPTY)
+  const [errors, setErrors] = useState<FieldErrors>({})
+  const [status, setStatus] = useState<'idle' | 'sending' | 'sent' | 'failed'>('idle')
+  const [failure, setFailure] = useState('')
+  const formRef = useRef<HTMLFormElement>(null)
 
-  const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-    const { name, value } = e.target
-    setFormData(prev => ({
-      ...prev,
-      [name]: value
-    }))
+  const update = (field: keyof FormValues) => (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+    setValues((current) => ({ ...current, [field]: event.target.value }))
+    if (errors[field]) setErrors((current) => ({ ...current, [field]: undefined }))
   }
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault()
-    setIsSubmitting(true)
-    setSubmitStatus('idle')
-    setErrorMessage('')
+  const handleSubmit = async (event: React.FormEvent) => {
+    event.preventDefault()
+    if (status === 'sending') return
 
-    try {
-      const response = await ApiService.createMessage(formData)
-      
-      if (response.success) {
-        setSubmitStatus('success')
-        setFormData({
-          name: '',
-          email: '',
-          phone: '',
-          subject: '',
-          message: ''
-        })
-      } else {
-        setSubmitStatus('error')
-        setErrorMessage(response.message || 'Failed to send message. Please try again.')
-      }
-    } catch (error) {
-      console.error('Error submitting form:', error)
-      setSubmitStatus('error')
-      setErrorMessage('Network error. Please try again later.')
-    } finally {
-      setIsSubmitting(false)
+    const found = validate(values)
+    setErrors(found)
+    const firstInvalid = (Object.keys(found) as (keyof FormValues)[])[0]
+    if (firstInvalid) {
+      formRef.current?.querySelector<HTMLElement>(`[name="${firstInvalid}"]`)?.focus()
+      return
+    }
+
+    setStatus('sending')
+    setFailure('')
+
+    const response = await ApiService.createMessage({
+      name: values.name.trim(),
+      email: values.email.trim(),
+      phone: values.phone.trim() || undefined,
+      subject: values.subject.trim(),
+      message: values.message.trim(),
+      website: values.website,
+    })
+
+    if (response.success) {
+      setValues(EMPTY)
+      setStatus('sent')
+    } else {
+      setFailure(response.status === 429 ? 'You’ve sent a lot of messages. Please try again a little later.' : describeError(response))
+      setStatus('failed')
     }
   }
 
+  if (status === 'sent') {
+    return (
+      <div role="status" className="border border-line bg-surface p-8 sm:p-10">
+        <p className="eyebrow text-ok">Message sent</p>
+        <h2 className="mt-3 font-display text-3xl text-ink">Thank you.</h2>
+        <p className="mt-3 max-w-md text-muted">I’ve received your message and will get back to you as soon as I can.</p>
+        <button type="button" onClick={() => setStatus('idle')} className="btn btn-secondary mt-8">
+          Send another message
+        </button>
+      </div>
+    )
+  }
+
+  const sending = status === 'sending'
+  const invalid = (field: keyof FormValues) => (errors[field] ? true : undefined)
+  const describedBy = (field: keyof FormValues) => (errors[field] ? `${field}-error` : undefined)
+
   return (
-    <form onSubmit={handleSubmit} className="space-y-6">
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+    <form ref={formRef} onSubmit={handleSubmit} noValidate className="space-y-6">
+      <div className="grid gap-6 sm:grid-cols-2">
         <div>
-          <label htmlFor="name" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-            Name *
+          <label htmlFor="name" className="label">
+            Name <span aria-hidden className="text-accent">*</span>
           </label>
           <input
-            type="text"
             id="name"
             name="name"
-            value={formData.name}
-            onChange={handleChange}
+            type="text"
+            autoComplete="name"
+            value={values.name}
+            onChange={update('name')}
             required
-            className="w-full px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-md focus:ring-indigo-500 focus:border-indigo-500 bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
-            placeholder="Your full name"
+            aria-invalid={invalid('name')}
+            aria-describedby={describedBy('name')}
+            className="input"
           />
+          <ErrorText id="name-error">{errors.name}</ErrorText>
         </div>
 
         <div>
-          <label htmlFor="email" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-            Email *
+          <label htmlFor="email" className="label">
+            Email <span aria-hidden className="text-accent">*</span>
           </label>
           <input
-            type="email"
             id="email"
             name="email"
-            value={formData.email}
-            onChange={handleChange}
+            type="email"
+            inputMode="email"
+            autoComplete="email"
+            value={values.email}
+            onChange={update('email')}
             required
-            className="w-full px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-md focus:ring-indigo-500 focus:border-indigo-500 bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
-            placeholder="your.email@example.com"
+            aria-invalid={invalid('email')}
+            aria-describedby={describedBy('email')}
+            className="input"
           />
+          <ErrorText id="email-error">{errors.email}</ErrorText>
         </div>
 
         <div>
-          <label htmlFor="phone" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-            Phone Number
+          <label htmlFor="phone" className="label">
+            Phone <span className="font-normal text-muted">(optional)</span>
           </label>
           <input
-            type="tel"
             id="phone"
             name="phone"
-            value={formData.phone}
-            onChange={handleChange}
-            className="w-full px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-md focus:ring-indigo-500 focus:border-indigo-500 bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
-            placeholder="+62 xxx-xxxx-xxxx"
+            type="tel"
+            inputMode="tel"
+            autoComplete="tel"
+            value={values.phone}
+            onChange={update('phone')}
+            className="input"
           />
         </div>
 
         <div>
-          <label htmlFor="subject" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-            Subject *
+          <label htmlFor="subject" className="label">
+            Subject <span aria-hidden className="text-accent">*</span>
           </label>
           <input
-            type="text"
             id="subject"
             name="subject"
-            value={formData.subject}
-            onChange={handleChange}
+            type="text"
+            value={values.subject}
+            onChange={update('subject')}
             required
-            className="w-full px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-md focus:ring-indigo-500 focus:border-indigo-500 bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
-            placeholder="Project discussion, job opportunity, etc."
+            aria-invalid={invalid('subject')}
+            aria-describedby={describedBy('subject')}
+            className="input"
           />
+          <ErrorText id="subject-error">{errors.subject}</ErrorText>
         </div>
       </div>
 
       <div>
-        <label htmlFor="message" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-          Message *
+        <label htmlFor="message" className="label">
+          Message <span aria-hidden className="text-accent">*</span>
         </label>
         <textarea
           id="message"
           name="message"
-          value={formData.message}
-          onChange={handleChange}
+          rows={7}
+          value={values.message}
+          onChange={update('message')}
           required
-          rows={6}
-          className="w-full px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-md focus:ring-indigo-500 focus:border-indigo-500 bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
-          placeholder="Tell me about your project or inquiry..."
+          aria-invalid={invalid('message')}
+          aria-describedby={describedBy('message')}
+          className="input"
         />
+        <div className="mt-1.5 flex justify-between gap-4">
+          <ErrorText id="message-error">{errors.message}</ErrorText>
+          <p className={`ml-auto font-mono text-xs ${values.message.length > MESSAGE_LIMIT ? 'text-danger' : 'text-muted'}`}>
+            {values.message.length}/{MESSAGE_LIMIT}
+          </p>
+        </div>
       </div>
 
-      {submitStatus === 'success' && (
-        <div className="bg-green-50 dark:bg-green-900/30 border border-green-200 dark:border-green-700 text-green-700 dark:text-green-300 px-4 py-3 rounded-md">
-          Message sent successfully! I'll get back to you soon.
-        </div>
-      )}
-
-      {submitStatus === 'error' && (
-        <div className="bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-700 text-red-700 dark:text-red-300 px-4 py-3 rounded-md">
-          {errorMessage || 'Failed to send message. Please try again later.'}
-        </div>
-      )}
-
-      <button
-        type="submit"
-        disabled={isSubmitting}
-        className="w-full bg-indigo-600 text-white py-3 px-6 rounded-md font-medium hover:bg-indigo-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+      {/* Honeypot: invisible to people, tempting to bots. */}
+      <div
+        aria-hidden
+        className="pointer-events-none opacity-0 fixed -top-[9999px] h-1px w-1px overflow-hidden"
+        style={{ position: 'fixed', top: '-9999px', height: '1px', width: '1px', opacity: 0, pointerEvents: 'none' }}
       >
-        {isSubmitting ? 'Sending...' : 'Send Message'}
+        <label htmlFor="website" className="sr-only">Leave this field empty</label>
+        <input id="website" name="website" type="text" tabIndex={-1} autoComplete="off" value={values.website} onChange={update('website')} />
+      </div>
+
+      {status === 'failed' && (
+        <p role="alert" className="border border-l-4 border-line border-l-danger bg-surface px-4 py-3 text-sm text-ink">
+          {failure}
+        </p>
+      )}
+
+      <button type="submit" disabled={sending} className="btn btn-primary w-full sm:w-auto sm:min-w-44">
+        {sending ? 'Sending…' : 'Send message'}
       </button>
     </form>
   )

@@ -1,63 +1,47 @@
-'use client'
+import type { PortfolioData, Skill } from '@/types'
 
-import { motion } from 'framer-motion'
-import { PortfolioData } from '@/types'
+const SEGMENTS = 5
 
-interface SkillsProps {
-  data: PortfolioData
+/** Groups by category in the order categories first appear, so the admin's ordering is respected. */
+function groupByCategory(skills: Skill[]): [string, Skill[]][] {
+  const groups = new Map<string, Skill[]>()
+  for (const skill of skills) {
+    const list = groups.get(skill.category) ?? []
+    list.push(skill)
+    groups.set(skill.category, list)
+  }
+  return [...groups.entries()]
 }
 
-export default function Skills({ data }: SkillsProps) {
-  const categories = ['Frontend', 'Backend', 'Database', 'DevOps', 'Cloud', 'Language']
-  const { skills } = data
+function LevelMeter({ level }: { level: number }) {
+  const filled = Math.max(0, Math.min(SEGMENTS, Math.ceil(level / (100 / SEGMENTS))))
+  return (
+    <span className="flex shrink-0 items-center gap-1" role="img" aria-label={`Proficiency ${filled} out of ${SEGMENTS}`}>
+      {Array.from({ length: SEGMENTS }, (_, index) => (
+        <span key={index} aria-hidden className={`h-1.5 w-4 sm:w-5 ${index < filled ? 'bg-ink' : 'bg-line'}`} />
+      ))}
+    </span>
+  )
+}
+
+export default function Skills({ data }: { data: PortfolioData }) {
+  const groups = groupByCategory(data.skills)
 
   return (
-    <section id="skills" className="py-20 bg-white dark:bg-gray-900">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          whileInView={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.6 }}
-          className="text-center mb-12"
-        >
-          <h2 className="text-4xl font-bold text-gray-900 dark:text-white mb-4">Skills</h2>
-          <div className="w-24 h-1 bg-indigo-600 dark:bg-indigo-400 mx-auto"></div>
-        </motion.div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
-          {categories.map((category) => (
-            <div key={category} className="bg-gray-50 dark:bg-gray-800 rounded-lg p-6">
-              <h3 className="text-xl font-semibold text-gray-900 dark:text-white mb-4">
-                {category}
-              </h3>
-              <div className="space-y-4">
-                {skills
-                  .filter((skill) => skill.category === category)
-                  .map((skill) => (
-                    <div key={skill.id}>
-                      <div className="flex justify-between mb-1">
-                        <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
-                          {skill.name}
-                        </span>
-                        <span className="text-sm text-gray-500 dark:text-gray-400">
-                          {skill.level}%
-                        </span>
-                      </div>
-                      <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-2">
-                        <motion.div
-                          initial={{ width: 0 }}
-                          whileInView={{ width: `${skill.level}%` }}
-                          transition={{ duration: 1, delay: 0.2 }}
-                          className="bg-indigo-600 dark:bg-indigo-400 h-2 rounded-full"
-                        />
-                      </div>
-                    </div>
-                  ))}
-              </div>
-            </div>
-          ))}
+    <div className="grid gap-x-12 gap-y-12 sm:grid-cols-2">
+      {groups.map(([category, skills]) => (
+        <div key={category} className="min-w-0">
+          <h3 className="eyebrow border-b border-ink pb-3">{category}</h3>
+          <ul>
+            {skills.map((skill) => (
+              <li key={skill.id} className="flex items-center justify-between gap-4 border-b border-line py-3">
+                <span className="min-w-0 break-words text-ink">{skill.name}</span>
+                <LevelMeter level={skill.level} />
+              </li>
+            ))}
+          </ul>
         </div>
-      </div>
-    </section>
+      ))}
+    </div>
   )
 }

@@ -1,148 +1,140 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { motion } from 'framer-motion'
-import { FaLock, FaUser, FaEye, FaEyeSlash, FaSignInAlt } from 'react-icons/fa'
-import ApiService from '@/services/api'
+import { FaArrowLeft, FaEye, FaEyeSlash } from 'react-icons/fa6'
+import ApiService, { describeError } from '@/services/api'
+import { getToken, setSession } from '@/lib/auth'
 
 export default function LoginPage() {
   const router = useRouter()
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
-  const [isLoading, setIsLoading] = useState(false)
+  const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault()
-    setIsLoading(true)
+  // Already signed in? Skip the form.
+  useEffect(() => {
+    let cancelled = false
+    const checkSession = async () => {
+      const token = getToken()
+      if (!token) return
+      const response = await ApiService.verifyToken(token)
+      if (!cancelled && response.success) router.replace('/admin')
+    }
+    checkSession()
+    return () => {
+      cancelled = true
+    }
+  }, [router])
+
+  const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (pending) return
+
+    const name = username.trim()
+    if (!name || !password) {
+      setError('Enter your username and password.')
+      return
+    }
+
+    setPending(true)
     setError('')
-
     try {
-      console.log('Login attempt:', { username, password })
-      
-      const response = await ApiService.login(username, password)
-      console.log('Login response:', response)
-
-      if (response.success && response.data) {
-        const { token, user } = response.data
-        
-        localStorage.setItem('adminToken', token)
-        localStorage.setItem('adminUsername', user?.username || username)
-        
-        console.log('Login successful, redirecting...')
-        router.push('/admin')
-      } else {
-        console.error('Login failed:', response)
-        setError(response.message || 'Invalid username or password')
+      const response = await ApiService.login(name, password)
+      if (response.success && response.data?.token) {
+        setSession(response.data.token, response.data.user?.username || name)
+        router.replace('/admin')
+        return
       }
-    } catch (err) {
-      console.error('Login error:', err)
-      setError('Login failed. Please try again.')
+      setError(response.status === 401 ? 'Incorrect username or password.' : describeError(response))
     } finally {
-      setIsLoading(false)
+      setPending(false)
     }
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-indigo-50 to-purple-100 dark:from-gray-900 dark:to-gray-800 py-12 px-4 sm:px-6 lg:px-8 pt-20">
-      <motion.div
-        initial={{ opacity: 0, y: 20 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.5 }}
-        className="max-w-md w-full"
-      >
-        <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl p-8">
-          <div className="text-center mb-8">
-            <div className="inline-flex items-center justify-center w-16 h-16 bg-indigo-100 dark:bg-indigo-900/30 rounded-full mb-4">
-              <FaLock className="w-8 h-8 text-indigo-600 dark:text-indigo-400" />
+    <div className="container-page flex min-h-[70dvh] items-center justify-center py-10 sm:py-16">
+      <div className="w-full max-w-sm">
+        <div className="rise">
+          <p className="eyebrow">Admin</p>
+          <h1 className="mt-2 font-display text-4xl leading-tight text-ink">Sign in</h1>
+          <p className="mt-2 text-sm text-muted">Manage the content and messages of your portfolio.</p>
+        </div>
+
+        <form onSubmit={handleSubmit} noValidate className="rise mt-8 space-y-5" style={{ '--i': 1 } as React.CSSProperties}>
+          <div>
+            <label htmlFor="username" className="label">
+              Username
+            </label>
+            <input
+              id="username"
+              name="username"
+              type="text"
+              autoComplete="username"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              required
+              value={username}
+              onChange={(event) => setUsername(event.target.value)}
+              disabled={pending}
+              aria-describedby={error ? 'login-error' : undefined}
+              className="input"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="password" className="label">
+              Password
+            </label>
+            <div className="relative">
+              <input
+                id="password"
+                name="password"
+                type={showPassword ? 'text' : 'password'}
+                autoComplete="current-password"
+                required
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                disabled={pending}
+                aria-describedby={error ? 'login-error' : undefined}
+                className="input pr-12"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((visible) => !visible)}
+                aria-pressed={showPassword}
+                aria-label="Show password"
+                className="absolute inset-y-0 right-0 grid w-11 place-items-center text-muted transition-colors hover:text-ink"
+              >
+                {showPassword ? <FaEyeSlash aria-hidden /> : <FaEye aria-hidden />}
+              </button>
             </div>
-            <h2 className="text-3xl font-bold text-gray-900 dark:text-white">
-              Admin Login
-            </h2>
-            <p className="mt-2 text-sm text-gray-600 dark:text-gray-400">
-              Sign in to access your dashboard
-            </p>
           </div>
 
           {error && (
-            <motion.div
-              initial={{ opacity: 0, y: -10 }}
-              animate={{ opacity: 1, y: 0 }}
-              className="mb-4 bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-700 text-red-700 dark:text-red-300 px-4 py-3 rounded-lg"
-            >
+            <p id="login-error" role="alert" className="border-l-2 border-danger pl-3 text-sm text-danger">
               {error}
-            </motion.div>
+            </p>
           )}
 
-          <form onSubmit={handleSubmit} className="space-y-6">
-            <div>
-              <label htmlFor="username" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                Username
-              </label>
-              <div className="relative">
-                <FaUser className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400" />
-                <input
-                  type="text"
-                  id="username"
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  required
-                  className="w-full pl-10 pr-4 py-3 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-indigo-500 focus:border-indigo-500 bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
-                  placeholder="Enter your username"
-                />
-              </div>
-            </div>
+          <button type="submit" disabled={pending} className="btn btn-primary w-full">
+            {pending ? 'Signing in…' : 'Sign in'}
+          </button>
+        </form>
 
-            <div>
-              <label htmlFor="password" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                Password
-              </label>
-              <div className="relative">
-                <FaLock className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400" />
-                <input
-                  type={showPassword ? 'text' : 'password'}
-                  id="password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  required
-                  className="w-full pl-10 pr-12 py-3 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-indigo-500 focus:border-indigo-500 bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
-                  placeholder="Enter your password"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword(!showPassword)}
-                  className="absolute right-3 top-1/2 transform -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
-                >
-                  {showPassword ? <FaEyeSlash /> : <FaEye />}
-                </button>
-              </div>
-            </div>
-
-            <button
-              type="submit"
-              disabled={isLoading}
-              className="w-full bg-indigo-600 text-white py-3 px-4 rounded-lg hover:bg-indigo-700 transition-colors flex items-center justify-center disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              {isLoading ? (
-                <>
-                  <svg className="animate-spin -ml-1 mr-3 h-5 w-5 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                  </svg>
-                  Signing in...
-                </>
-              ) : (
-                <>
-                  <FaSignInAlt className="mr-2" />
-                  Sign In
-                </>
-              )}
-            </button>
-          </form>
-        </div>
-      </motion.div>
+        <Link
+          href="/"
+          className="eyebrow rise mt-8 inline-flex min-h-11 items-center gap-2 hover:text-accent"
+          style={{ '--i': 2 } as React.CSSProperties}
+        >
+          <FaArrowLeft aria-hidden className="text-[0.7rem]" />
+          Back to site
+        </Link>
+      </div>
     </div>
   )
 }

@@ -1,4 +1,8 @@
+// Normalized (camelCase) shapes used everywhere in the frontend.
+// The API returns snake_case rows; lib/normalize.ts converts them.
+
 export interface Profile {
+  id?: string;
   name: string;
   title: string;
   email: string;
@@ -14,6 +18,7 @@ export interface SocialLink {
   platform: string;
   url: string;
   icon: string;
+  displayOrder: number;
 }
 
 export interface Skill {
@@ -21,6 +26,7 @@ export interface Skill {
   name: string;
   level: number;
   category: string;
+  displayOrder: number;
 }
 
 export interface Experience {
@@ -31,6 +37,7 @@ export interface Experience {
   endDate: string;
   description: string;
   achievements: string[];
+  displayOrder: number;
 }
 
 export interface Project {
@@ -41,6 +48,33 @@ export interface Project {
   technologies: string[];
   liveUrl: string;
   githubUrl: string;
+  featured: boolean;
+  displayOrder: number;
+}
+
+export interface Service {
+  id: string;
+  title: string;
+  description: string;
+  icon: string;
+  displayOrder: number;
+}
+
+export interface Stat {
+  id: string;
+  value: string;
+  label: string;
+  displayOrder: number;
+}
+
+// An uploaded file (avatar or CV). `url` is absolute and ready for <img src> / <a href>.
+export interface AssetMeta {
+  id: string;
+  name: string;
+  url: string;
+  size: number;
+  mimeType: string;
+  uploadedAt: string;
 }
 
 export interface ContactMessage {
@@ -52,6 +86,7 @@ export interface ContactMessage {
   message: string;
   createdAt: string;
   isRead: boolean;
+  replied: boolean;
 }
 
 export interface PortfolioData {
@@ -60,4 +95,8 @@ export interface PortfolioData {
   skills: Skill[];
   experiences: Experience[];
   projects: Project[];
+  services: Service[];
+  stats: Stat[];
+  avatar: AssetMeta | null;
+  cv: AssetMeta | null;
 }

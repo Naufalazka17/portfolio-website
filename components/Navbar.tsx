@@ -1,227 +1,192 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
-import { FaBars, FaTimes, FaMoon, FaSun, FaSignOutAlt, FaSignInAlt } from 'react-icons/fa'
-import { useTheme } from './ThemeProvider'
+import { FaBars, FaMoon, FaSun, FaXmark } from 'react-icons/fa6'
+import { useTheme } from '@/components/ThemeProvider'
 import ApiService from '@/services/api'
+import { clearSession, getToken, subscribeToAuth } from '@/lib/auth'
+import type { SectionId } from '@/lib/sections'
 
-export default function Navbar() {
-  const [isOpen, setIsOpen] = useState(false)
-  const [scrolled, setScrolled] = useState(false)
-  const [isLoggedIn, setIsLoggedIn] = useState(false)
-  const [logoText, setLogoText] = useState('')
+const LABELS: Record<SectionId, string> = {
+  about: 'About',
+  skills: 'Skills',
+  experience: 'Experience',
+  projects: 'Projects',
+}
+
+// The session lives in localStorage; this lets React read it without a setState-in-effect dance.
+// Also track custom auth events for immediate tab sync (storage events only fire cross-tab).
+const subscribeToAuthAndStorage = (callback: () => void) => {
+  const handler = () => callback()
+  window.addEventListener('storage', handler)
+  window.addEventListener('admin-auth-changed', handler)
+  return () => {
+    window.removeEventListener('storage', handler)
+    window.removeEventListener('admin-auth-changed', handler)
+  }
+}
+
+export default function Navbar({ name, sections }: { name: string; sections: SectionId[] }) {
   const pathname = usePathname()
   const router = useRouter()
-  const { theme, toggleTheme } = useTheme()
+  const { toggleTheme } = useTheme()
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [activeSection, setActiveSection] = useState('')
+  const [, refresh] = useState(0)
+
+  const isAdmin = useSyncExternalStore(subscribeToAuthAndStorage, () => Boolean(getToken()), () => false)
+
+  const sectionKey = sections.join(',')
+
+  // Highlight the link of the section currently crossing the middle of the viewport.
+  useEffect(() => {
+    if (pathname !== '/') return
+    const ids = sectionKey ? sectionKey.split(',') : []
+    const elements = ids.map((id) => document.getElementById(id)).filter((el): el is HTMLElement => el !== null)
+    if (elements.length === 0 || typeof IntersectionObserver === 'undefined') return
+
+    const inBand = new Map<string, boolean>()
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) inBand.set(entry.target.id, entry.isIntersecting)
+        setActiveSection(ids.find((id) => inBand.get(id)) ?? '')
+      },
+      { rootMargin: '-35% 0px -55% 0px' }
+    )
+    elements.forEach((el) => observer.observe(el))
+    return () => observer.disconnect()
+  }, [pathname, sectionKey])
 
   useEffect(() => {
-    const handleScroll = () => {
-      setScrolled(window.scrollY > 20)
+    if (!menuOpen) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMenuOpen(false)
     }
-    window.addEventListener('scroll', handleScroll)
-    return () => window.removeEventListener('scroll', handleScroll)
-  }, [])
-
-  useEffect(() => {
-    const token = localStorage.getItem('adminToken')
-    setIsLoggedIn(!!token)
-  }, [pathname])
-
-  useEffect(() => {
-    fetchProfile()
-  }, [])
-
-  const fetchProfile = async () => {
-    try {
-      const response = await ApiService.getPortfolio()
-      
-      if (response.success && response.data && response.data.profile) {
-        const profile = response.data.profile
-        const fullName = profile.name || ''
-        const nameParts = fullName.split(' ').filter(Boolean)
-        let initials = ''
-        
-        if (nameParts.length >= 2) {
-          initials = nameParts[0][0] + nameParts[1][0]
-        } else if (nameParts.length === 1) {
-          initials = nameParts[0][0]
-        }
-        
-        setLogoText(initials.toUpperCase())
-      }
-    } catch (error) {
-      console.error('Error fetching profile for navbar:', error)
-      setLogoText('')
-    }
-  }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [menuOpen])
 
   const handleLogout = async () => {
-    const token = localStorage.getItem('adminToken')
-    
-    if (token) {
-      try {
-        await ApiService.logout(token)
-      } catch (error) {
-        console.error('Logout error:', error)
-      }
-    }
-    
-    localStorage.removeItem('adminToken')
-    localStorage.removeItem('adminUsername')
-    setIsLoggedIn(false)
-    setIsOpen(false)
+    const token = getToken()
+    setMenuOpen(false)
+    if (token) await ApiService.logout(token)
+    clearSession()
+    refresh((n) => n + 1)
     router.push('/')
   }
 
-  const navItems = [
-    { label: 'Home', href: '/' },
-    { label: 'About', href: '/#about' },
-    { label: 'Skills', href: '/#skills' },
-    { label: 'Experience', href: '/#experience' },
-    { label: 'Projects', href: '/#projects' },
-    { label: 'Contact', href: '/contact' },
+  const items = [
+    ...sections.map((id) => ({ id, label: LABELS[id], href: `/#${id}` })),
+    { id: 'contact', label: 'Contact', href: '/contact' },
   ]
 
+  const isActive = (id: string) => (id === 'contact' ? pathname === '/contact' : pathname === '/' && activeSection === id)
+
   return (
-    <nav className={`fixed top-0 left-0 right-0 w-full z-50 transition-all duration-300 ${
-      scrolled 
-        ? 'bg-white/95 dark:bg-gray-900/95 backdrop-blur-md shadow-lg' 
-        : 'bg-white dark:bg-gray-900'
-    }`}>
-      <div className="w-full px-3 sm:px-4">
-        <div className="flex items-center justify-between h-12 md:h-14">
-          {/* Logo */}
-          <Link 
-            href="/" 
-            className="text-lg md:text-xl font-bold text-indigo-600 dark:text-indigo-400 shrink-0 min-w-[40px]"
+    <header className="sticky top-0 z-40 border-b border-line bg-paper/90 backdrop-blur-sm supports-[backdrop-filter]:bg-paper/80">
+      <div className="container-page flex h-14 items-center justify-between gap-4">
+        <Link
+          href="/"
+          onClick={() => setMenuOpen(false)}
+          className="min-w-0 truncate font-display text-xl leading-none text-ink"
+          aria-label={`${name}, home`}
+        >
+          {name}
+          <span className="text-accent" aria-hidden>
+            .
+          </span>
+        </Link>
+
+        <nav aria-label="Primary" className="hidden items-center gap-1 lg:flex">
+          {items.map((item) => (
+            <Link
+              key={item.id}
+              href={item.href}
+              aria-current={isActive(item.id) ? 'true' : undefined}
+              className={`relative px-3 py-2 text-sm transition-colors after:absolute after:inset-x-3 after:bottom-1 after:h-px after:origin-left after:bg-accent after:transition-transform ${
+                isActive(item.id)
+                  ? 'text-ink after:scale-x-100'
+                  : 'text-muted after:scale-x-0 hover:text-ink hover:after:scale-x-100'
+              }`}
+            >
+              {item.label}
+            </Link>
+          ))}
+        </nav>
+
+        <div className="flex shrink-0 items-center gap-1">
+          {isAdmin && (
+            <div className="mr-2 hidden items-center gap-2 lg:flex">
+              <Link href="/admin" className="btn btn-secondary btn-sm">
+                Dashboard
+              </Link>
+              <button type="button" onClick={handleLogout} className="btn btn-ghost btn-sm">
+                Log out
+              </button>
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={toggleTheme}
+            className="grid size-11 place-items-center text-muted transition-colors hover:text-ink"
+            aria-label="Toggle dark mode"
           >
-            {logoText || 'NA'}
-          </Link>
+            <FaMoon aria-hidden className="size-4 dark:hidden" />
+            <FaSun aria-hidden className="hidden size-4 dark:block" />
+          </button>
 
-          {/* Desktop Menu - hanya lg ke atas */}
-          <div className="hidden lg:flex items-center space-x-1 flex-1 justify-center">
-            {navItems.map((item) => (
-              <Link
-                key={item.href}
-                href={item.href}
-                className={`px-2 xl:px-3 py-1.5 rounded-md text-sm font-medium transition-colors whitespace-nowrap ${
-                  pathname === item.href
-                    ? 'text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-900/30'
-                    : 'text-gray-700 dark:text-gray-300 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-gray-50 dark:hover:bg-gray-800'
-                }`}
-              >
-                {item.label}
-              </Link>
-            ))}
-          </div>
-
-          {/* Desktop Actions */}
-          <div className="hidden lg:flex items-center gap-1.5 shrink-0">
-            <button
-              onClick={toggleTheme}
-              className="p-1.5 rounded-lg text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
-              aria-label="Toggle theme"
-            >
-              {theme === 'light' ? <FaMoon size={16} /> : <FaSun size={16} />}
-            </button>
-
-            {isLoggedIn ? (
-              <>
-                <Link
-                  href="/admin"
-                  className="bg-indigo-600 text-white px-3 py-1.5 rounded-md text-sm font-medium hover:bg-indigo-700 transition-colors whitespace-nowrap"
-                >
-                  Dashboard
-                </Link>
-                <button
-                  onClick={handleLogout}
-                  className="bg-red-600 text-white px-3 py-1.5 rounded-md text-sm font-medium hover:bg-red-700 transition-colors flex items-center whitespace-nowrap"
-                >
-                  <FaSignOutAlt className="mr-1 text-xs" />
-                  Logout
-                </button>
-              </>
-            ) : (
-              <Link
-                href="/login"
-                className="bg-indigo-600 text-white px-3 py-1.5 rounded-md text-sm font-medium hover:bg-indigo-700 transition-colors whitespace-nowrap"
-              >
-                Login
-              </Link>
-            )}
-          </div>
-
-          {/* Mobile Actions */}
-          <div className="lg:hidden flex items-center gap-1 shrink-0">
-            <button
-              onClick={toggleTheme}
-              className="p-1.5 text-gray-700 dark:text-gray-300"
-              aria-label="Toggle theme"
-            >
-              {theme === 'light' ? <FaMoon size={14} /> : <FaSun size={14} />}
-            </button>
-            <button
-              onClick={() => setIsOpen(!isOpen)}
-              className="p-1.5 text-gray-700 dark:text-gray-300"
-              aria-label="Toggle menu"
-            >
-              {isOpen ? <FaTimes size={16} /> : <FaBars size={16} />}
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => setMenuOpen((open) => !open)}
+            className="grid size-11 place-items-center text-ink lg:hidden"
+            aria-expanded={menuOpen}
+            aria-controls="mobile-menu"
+            aria-label={menuOpen ? 'Close menu' : 'Open menu'}
+          >
+            {menuOpen ? <FaXmark aria-hidden className="size-5" /> : <FaBars aria-hidden className="size-5" />}
+          </button>
         </div>
       </div>
 
-      {/* Mobile Menu */}
-      {isOpen && (
-        <div className="lg:hidden bg-white dark:bg-gray-900 border-t border-gray-100 dark:border-gray-800 shadow-lg">
-          <div className="px-4 py-2 space-y-0.5">
-            {navItems.map((item) => (
-              <Link
-                key={item.href}
-                href={item.href}
-                className={`block px-3 py-2 rounded-md text-sm font-medium transition-colors ${
-                  pathname === item.href
-                    ? 'text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-900/30'
-                    : 'text-gray-700 dark:text-gray-300 hover:text-indigo-600 dark:hover:text-indigo-400'
-                }`}
-                onClick={() => setIsOpen(false)}
-              >
-                {item.label}
-              </Link>
-            ))}
-            
-            <div className="pt-2 mt-2 border-t border-gray-100 dark:border-gray-800 space-y-1.5">
-              {isLoggedIn ? (
-                <>
+      {menuOpen && (
+        <div
+          id="mobile-menu"
+          className="absolute inset-x-0 top-full max-h-[calc(100dvh-3.5rem)] overflow-y-auto border-b border-line bg-paper lg:hidden"
+        >
+          <nav aria-label="Mobile" className="container-page py-2">
+            <ul>
+              {items.map((item) => (
+                <li key={item.id} className="border-b border-line/60 last:border-b-0">
                   <Link
-                    href="/admin"
-                    className="block w-full bg-indigo-600 text-white px-3 py-2 rounded-md text-sm font-medium text-center"
-                    onClick={() => setIsOpen(false)}
+                    href={item.href}
+                    onClick={() => setMenuOpen(false)}
+                    aria-current={isActive(item.id) ? 'true' : undefined}
+                    className={`flex min-h-14 items-center justify-between font-display text-2xl ${
+                      isActive(item.id) ? 'text-accent' : 'text-ink'
+                    }`}
                   >
-                    Dashboard
+                    {item.label}
                   </Link>
-                  <button
-                    onClick={handleLogout}
-                    className="block w-full bg-red-600 text-white px-3 py-2 rounded-md text-sm font-medium text-center"
-                  >
-                    Logout
-                  </button>
-                </>
-              ) : (
-                <Link
-                  href="/login"
-                  className="block w-full bg-indigo-600 text-white px-3 py-2 rounded-md text-sm font-medium text-center"
-                  onClick={() => setIsOpen(false)}
-                >
-                  Login
+                </li>
+              ))}
+            </ul>
+
+            {isAdmin && (
+              <div className="flex gap-2 border-t border-line py-4">
+                <Link href="/admin" onClick={() => setMenuOpen(false)} className="btn btn-secondary flex-1">
+                  Dashboard
                 </Link>
-              )}
-            </div>
-          </div>
+                <button type="button" onClick={handleLogout} className="btn btn-ghost flex-1">
+                  Log out
+                </button>
+              </div>
+            )}
+          </nav>
         </div>
       )}
-    </nav>
+    </header>
   )
 }

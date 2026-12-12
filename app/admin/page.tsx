@@ -1,311 +1,251 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { FaEnvelope, FaEnvelopeOpen, FaEdit, FaSignOutAlt, FaCode, FaBriefcase, FaFolder } from 'react-icons/fa'
-import ApiService from '@/services/api'
-import { FaFilePdf } from 'react-icons/fa'
-import { FaUser } from 'react-icons/fa6'
+import { FaArrowRight, FaArrowUpRightFromSquare, FaRightFromBracket } from 'react-icons/fa6'
+import ApiService, { describeError } from '@/services/api'
+import { clearSession, getToken, getUsername } from '@/lib/auth'
+import { AdminPage, LoadingBlock, Notice } from '@/components/admin/ui'
 
-export default function AdminPage() {
+interface DashboardData {
+  unread: number
+  totalMessages: number
+  projects: number
+  skills: number
+  experiences: number
+  hasAvatar: boolean
+  hasCv: boolean
+}
+
+type State = { kind: 'loading' } | { kind: 'error'; message: string } | { kind: 'ready'; data: DashboardData }
+
+interface ManageLink {
+  href: string
+  title: string
+  description: string
+  badge?: 'unread'
+  external?: boolean
+}
+
+const MANAGE_LINKS: ManageLink[] = [
+  { href: '/admin/messages', title: 'Messages', description: 'Read and reply to what visitors send you.', badge: 'unread' },
+  { href: '/admin/edit', title: 'Edit content', description: 'Projects, skills, experience and social links.' },
+  { href: '/admin/edit-about', title: 'Edit about', description: 'Your profile, bio and contact details.' },
+  { href: '/admin/upload-avatar', title: 'Upload avatar', description: 'The photo shown on the home page.' },
+  { href: '/admin/upload-cv', title: 'Upload CV', description: 'The résumé visitors can download.' },
+  { href: '/', title: 'View site', description: 'See the portfolio as visitors see it.', external: true },
+]
+
+type Outcome = { kind: 'unauthorized' } | { kind: 'done'; state: State }
+
+async function fetchDashboard(token: string): Promise<Outcome> {
+  const [unread, messages, portfolio] = await Promise.all([
+    ApiService.getUnreadCount(token),
+    ApiService.getMessages(token, 1, 1),
+    ApiService.getPortfolioData(),
+  ])
+
+  const responses = [unread, messages, portfolio]
+  if (responses.some((response) => response.status === 401)) return { kind: 'unauthorized' }
+
+  const failed = responses.find((response) => !response.success || response.data === null)
+  if (failed || !unread.data || !messages.data || !portfolio.data) {
+    return {
+      kind: 'done',
+      state: { kind: 'error', message: failed ? describeError(failed) : 'The server returned an unexpected response.' },
+    }
+  }
+
+  return {
+    kind: 'done',
+    state: {
+      kind: 'ready',
+      data: {
+        unread: unread.data.count,
+        totalMessages: messages.pagination?.total ?? messages.data.length,
+        projects: portfolio.data.projects.length,
+        skills: portfolio.data.skills.length,
+        experiences: portfolio.data.experiences.length,
+        hasAvatar: Boolean(portfolio.data.avatar),
+        hasCv: Boolean(portfolio.data.cv),
+      },
+    },
+  }
+}
+
+export default function AdminDashboard() {
   const router = useRouter()
-  const [username, setUsername] = useState('')
-  const [stats, setStats] = useState({
-    unreadMessages: 0,
-    totalMessages: 0,
-    totalProjects: 0,
-    totalSkills: 0,
-    totalExperiences: 0,
-  })
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  const [state, setState] = useState<State>({ kind: 'loading' })
+  const [loggingOut, setLoggingOut] = useState(false)
+  const username = getUsername()
 
-  useEffect(() => {
-    fetchDashboardData()
-  }, [])
+  const requestId = useRef(0)
 
-  const fetchDashboardData = async () => {
-    const token = localStorage.getItem('adminToken')
-    
+  const load = useCallback(() => {
+    const token = getToken()
     if (!token) {
-      router.push('/login')
+      router.replace('/login')
       return
     }
 
-    const savedUsername = localStorage.getItem('adminUsername')
-    if (savedUsername) {
-      setUsername(savedUsername)
-    }
+    const current = ++requestId.current
+    fetchDashboard(token).then((outcome) => {
+      if (current !== requestId.current) return
+      if (outcome.kind === 'unauthorized') {
+        clearSession()
+        router.replace('/login')
+        return
+      }
+      setState(outcome.state)
+    })
+  }, [router])
 
-    setLoading(true)
-    setError(null)
+  useEffect(() => {
+    load()
+  }, [load])
 
+  const retry = () => {
+    setState({ kind: 'loading' })
+    load()
+  }
+
+  const logout = async () => {
+    if (loggingOut) return
+    setLoggingOut(true)
     try {
-      // Fetch unread count
-      const unreadResponse = await ApiService.getUnreadCount(token)
-      console.log('Unread response:', unreadResponse)
-      
-      // Fetch all messages for total count
-      const messagesResponse = await ApiService.getMessages(token, 1, 1)
-      console.log('Messages response:', messagesResponse)
-      
-      // Fetch portfolio data
-      const portfolioResponse = await ApiService.getPortfolio()
-      console.log('Portfolio response:', portfolioResponse)
-
-      // Extract values safely - backend returns snake_case
-      let unreadCount = 0
-      if (unreadResponse.success && unreadResponse.data) {
-        if (typeof unreadResponse.data === 'number') {
-          unreadCount = unreadResponse.data
-        } else if (typeof unreadResponse.data.count === 'number') {
-          unreadCount = unreadResponse.data.count
-        }
-      }
-
-      let totalMessages = 0
-      if (messagesResponse.success) {
-        if (messagesResponse.pagination && typeof messagesResponse.pagination.total === 'number') {
-          totalMessages = messagesResponse.pagination.total
-        } else if (messagesResponse.data && Array.isArray(messagesResponse.data)) {
-          totalMessages = messagesResponse.data.length
-        }
-      }
-
-      let totalProjects = 0
-      let totalSkills = 0
-      let totalExperiences = 0
-
-      if (portfolioResponse.success && portfolioResponse.data) {
-        // Backend menggunakan snake_case
-        totalProjects = portfolioResponse.data.projects?.length || 0
-        totalSkills = portfolioResponse.data.skills?.length || 0
-        totalExperiences = portfolioResponse.data.experiences?.length || 0
-      }
-
-      setStats({
-        unreadMessages: unreadCount,
-        totalMessages: totalMessages,
-        totalProjects: totalProjects,
-        totalSkills: totalSkills,
-        totalExperiences: totalExperiences,
-      })
-    } catch (error) {
-      console.error('Error fetching dashboard data:', error)
-      setError('Failed to load dashboard data')
+      const token = getToken()
+      if (token) await ApiService.logout(token)
     } finally {
-      setLoading(false)
+      clearSession()
+      router.replace('/login')
+      setLoggingOut(false)
     }
   }
 
-  const handleLogout = async () => {
-    const token = localStorage.getItem('adminToken')
-    
-    if (token) {
-      try {
-        await ApiService.logout(token)
-      } catch (error) {
-        console.error('Logout error:', error)
+  const description = username ? `Welcome back, ${username}.` : 'Welcome back.'
+
+  return (
+    <AdminPage
+      title="Dashboard"
+      description={description}
+      backHref={null}
+      actions={
+        <button type="button" onClick={logout} disabled={loggingOut} className="btn btn-secondary">
+          <FaRightFromBracket aria-hidden />
+          {loggingOut ? 'Signing out…' : 'Log out'}
+        </button>
       }
-    }
-    
-    localStorage.removeItem('adminToken')
-    localStorage.removeItem('adminUsername')
-    router.push('/login')
-  }
+    >
+      {state.kind === 'loading' && <LoadingBlock label="Loading dashboard…" />}
 
-  if (loading) {
-    return (
-      <div className="pt-16 min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600 mx-auto"></div>
-          <p className="mt-4 text-gray-600 dark:text-gray-400">Loading dashboard...</p>
-        </div>
-      </div>
-    )
-  }
-
-  if (error) {
-    return (
-      <div className="pt-16 min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900">
-        <div className="text-center">
-          <p className="text-red-600 dark:text-red-400 mb-4">{error}</p>
-          <button
-            onClick={fetchDashboardData}
-            className="bg-indigo-600 text-white px-4 py-2 rounded-lg hover:bg-indigo-700"
-          >
+      {state.kind === 'error' && (
+        <div className="space-y-4">
+          <Notice kind="error" title="Couldn’t load the dashboard">
+            <p className="break-words">{state.message}</p>
+          </Notice>
+          <button type="button" onClick={retry} className="btn btn-primary">
             Retry
           </button>
         </div>
-      </div>
-    )
+      )}
+
+      {state.kind === 'ready' && <DashboardBody data={state.data} />}
+    </AdminPage>
+  )
+}
+
+function DashboardBody({ data }: { data: DashboardData }) {
+  const stats = [
+    { label: 'Unread', value: data.unread, highlight: data.unread > 0 },
+    { label: 'Messages', value: data.totalMessages },
+    { label: 'Projects', value: data.projects },
+    { label: 'Skills', value: data.skills },
+    { label: 'Experience', value: data.experiences },
+  ]
+
+  const todo: { text: string; href: string; action: string }[] = []
+  if (!data.hasAvatar) {
+    todo.push({ text: 'No avatar uploaded yet. The home page shows a placeholder.', href: '/admin/upload-avatar', action: 'Upload avatar' })
+  }
+  if (!data.hasCv) {
+    todo.push({ text: 'No CV uploaded yet. Visitors can’t download one.', href: '/admin/upload-cv', action: 'Upload CV' })
   }
 
   return (
-    <div className="pt-16 min-h-screen bg-gray-50 dark:bg-gray-900">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        <div className="flex items-center justify-between mb-8">
-          <div>
-            <h1 className="text-3xl font-bold text-gray-900 dark:text-white">Admin Dashboard</h1>
-            {username && (
-              <p className="text-gray-600 dark:text-gray-400 mt-2">
-                Welcome back, <span className="font-semibold">{username}</span>!
-              </p>
-            )}
-          </div>
-          <button
-            onClick={handleLogout}
-            className="bg-red-600 text-white px-4 py-2 rounded-lg hover:bg-red-700 transition-colors flex items-center"
-          >
-            <FaSignOutAlt className="mr-2" />
-            Logout
-          </button>
-        </div>
-        
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
-          <div className="bg-white dark:bg-gray-800 rounded-xl shadow-md p-6">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm text-gray-500 dark:text-gray-400">Unread Messages</p>
-                <p className="text-3xl font-bold text-indigo-600 dark:text-indigo-400">
-                  {stats.unreadMessages}
-                </p>
-              </div>
-              <div className="bg-indigo-100 dark:bg-indigo-900/30 p-3 rounded-full">
-                <FaEnvelope className="w-6 h-6 text-indigo-600 dark:text-indigo-400" />
-              </div>
+    <div className="space-y-10 sm:space-y-12">
+      <section aria-label="Overview">
+        <dl className="rise grid grid-cols-2 gap-px border border-line bg-line sm:grid-cols-3 lg:grid-cols-5">
+          {stats.map((stat, index) => (
+            <div
+              key={stat.label}
+              className={`min-w-0 bg-surface p-4 sm:p-5 ${index === stats.length - 1 ? 'col-span-2 lg:col-span-1' : ''}`}
+            >
+              <dt className="eyebrow">{stat.label}</dt>
+              <dd
+                className={`mt-2 font-display text-4xl leading-none tabular-nums sm:text-5xl ${stat.highlight ? 'text-accent' : 'text-ink'}`}
+              >
+                {stat.value}
+              </dd>
             </div>
-          </div>
+          ))}
+        </dl>
+      </section>
 
-          <div className="bg-white dark:bg-gray-800 rounded-xl shadow-md p-6">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm text-gray-500 dark:text-gray-400">Total Messages</p>
-                <p className="text-3xl font-bold text-gray-900 dark:text-white">
-                  {stats.totalMessages}
-                </p>
-              </div>
-              <div className="bg-green-100 dark:bg-green-900/30 p-3 rounded-full">
-                <FaEnvelopeOpen className="w-6 h-6 text-green-600 dark:text-green-400" />
-              </div>
-            </div>
-          </div>
+      {todo.length > 0 && (
+        <section aria-labelledby="todo-heading" className="rise" style={{ '--i': 1 } as React.CSSProperties}>
+          <h2 id="todo-heading" className="eyebrow mb-3">
+            To do
+          </h2>
+          <ul className="card divide-y divide-line">
+            {todo.map((item) => (
+              <li key={item.href} className="flex flex-col gap-1 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+                <span className="min-w-0 text-sm text-ink">{item.text}</span>
+                <Link href={item.href} className="link inline-flex min-h-11 shrink-0 items-center text-sm text-accent">
+                  {item.action}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
-          <div className="bg-white dark:bg-gray-800 rounded-xl shadow-md p-6">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm text-gray-500 dark:text-gray-400">Total Projects</p>
-                <p className="text-3xl font-bold text-gray-900 dark:text-white">
-                  {stats.totalProjects}
-                </p>
-              </div>
-              <div className="bg-purple-100 dark:bg-purple-900/30 p-3 rounded-full">
-                <FaFolder className="w-6 h-6 text-purple-600 dark:text-purple-400" />
-              </div>
-            </div>
-          </div>
-
-          <div className="bg-white dark:bg-gray-800 rounded-xl shadow-md p-6">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm text-gray-500 dark:text-gray-400">Total Skills</p>
-                <p className="text-3xl font-bold text-gray-900 dark:text-white">
-                  {stats.totalSkills}
-                </p>
-              </div>
-              <div className="bg-orange-100 dark:bg-orange-900/30 p-3 rounded-full">
-                <FaCode className="w-6 h-6 text-orange-600 dark:text-orange-400" />
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8">
-          <div className="bg-white dark:bg-gray-800 rounded-xl shadow-md p-6">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm text-gray-500 dark:text-gray-400">Total Experiences</p>
-                <p className="text-3xl font-bold text-gray-900 dark:text-white">
-                  {stats.totalExperiences}
-                </p>
-              </div>
-              <div className="bg-blue-100 dark:bg-blue-900/30 p-3 rounded-full">
-                <FaBriefcase className="w-6 h-6 text-blue-600 dark:text-blue-400" />
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <Link href="/admin/messages">
-            <div className="bg-white dark:bg-gray-800 rounded-xl shadow-md p-8 hover:shadow-lg transition-shadow relative cursor-pointer">
-              <div className="absolute top-4 right-4">
-                {stats.unreadMessages > 0 && (
-                  <span className="bg-red-500 text-white text-xs font-bold px-2 py-1 rounded-full">
-                    {stats.unreadMessages}
+      <section aria-labelledby="manage-heading" className="rise" style={{ '--i': 2 } as React.CSSProperties}>
+        <h2 id="manage-heading" className="eyebrow mb-3">
+          Manage
+        </h2>
+        <ul className="card divide-y divide-line">
+          {MANAGE_LINKS.map((item) => (
+            <li key={item.href}>
+              <Link
+                href={item.href}
+                className="group flex min-h-16 items-center gap-4 px-4 py-4 transition-colors hover:bg-paper sm:px-5"
+              >
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center gap-3">
+                    <span className="font-display text-xl text-ink">{item.title}</span>
+                    {item.badge === 'unread' && data.unread > 0 && (
+                      <span className="rounded-sm bg-accent px-2 py-0.5 font-mono text-xs text-accent-ink">
+                        {data.unread}
+                        <span className="sr-only"> unread</span>
+                      </span>
+                    )}
                   </span>
+                  <span className="mt-0.5 block text-sm text-muted">{item.description}</span>
+                </span>
+                {item.external ? (
+                  <FaArrowUpRightFromSquare aria-hidden className="shrink-0 text-sm text-muted transition-colors group-hover:text-accent" />
+                ) : (
+                  <FaArrowRight
+                    aria-hidden
+                    className="shrink-0 text-sm text-muted transition-transform group-hover:translate-x-1 group-hover:text-accent"
+                  />
                 )}
-              </div>
-              <FaEnvelope className="w-12 h-12 text-indigo-600 dark:text-indigo-400 mb-4" />
-              <h2 className="text-2xl font-semibold text-gray-900 dark:text-white mb-2">
-                Messages
-              </h2>
-              <p className="text-gray-600 dark:text-gray-400">
-                View and manage incoming messages from visitors
-              </p>
-            </div>
-          </Link>
-
-          <Link href="/admin/edit">
-            <div className="bg-white dark:bg-gray-800 rounded-xl shadow-md p-8 hover:shadow-lg transition-shadow">
-              <FaEdit className="w-12 h-12 text-indigo-600 dark:text-indigo-400 mb-4" />
-              <h2 className="text-2xl font-semibold text-gray-900 dark:text-white mb-2">
-                Edit Content
-              </h2>
-              <p className="text-gray-600 dark:text-gray-400">
-                Update your profile, skills, projects, and more
-              </p>
-            </div>
-          </Link>
-
-          <Link href="/admin/upload-cv">
-            <div className="bg-white dark:bg-gray-800 rounded-xl shadow-md p-8 hover:shadow-lg transition-shadow">
-              <FaFilePdf className="w-12 h-12 text-red-600 mb-4" />
-              <h2 className="text-2xl font-semibold text-gray-900 dark:text-white mb-2">
-                Upload CV
-              </h2>
-              <p className="text-gray-600 dark:text-gray-400">
-                Upload or update your CV file
-              </p>
-            </div>
-          </Link>
-
-          <Link href="/admin/upload-avatar">
-            <div className="bg-white dark:bg-gray-800 rounded-xl shadow-md p-8 hover:shadow-lg transition-shadow">
-              <FaUser className="w-12 h-12 text-blue-600 mb-4" />
-              <h2 className="text-2xl font-semibold text-gray-900 dark:text-white mb-2">
-                Upload Avatar
-              </h2>
-              <p className="text-gray-600 dark:text-gray-400">
-                Upload and crop your profile picture
-              </p>
-            </div>
-          </Link>
-
-          <Link href="/admin/edit-about">
-            <div className="bg-white dark:bg-gray-800 rounded-xl shadow-md p-8 hover:shadow-lg transition-shadow">
-              <FaUser className="w-12 h-12 text-purple-600 mb-4" />
-              <h2 className="text-2xl font-semibold text-gray-900 dark:text-white mb-2">
-                Edit About
-              </h2>
-              <p className="text-gray-600 dark:text-gray-400">
-                Update bio, services, and quick stats
-              </p>
-            </div>
-          </Link>
-        </div>
-      </div>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      </section>
     </div>
   )
 }

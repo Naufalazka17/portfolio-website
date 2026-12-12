@@ -1,15 +1,16 @@
-'use client'
-
+import type { Metadata } from 'next'
 import AdminAuth from '@/components/AdminAuth'
+import AdminProvider from '@/components/admin/AdminProvider'
 
-export default function AdminLayout({
-  children,
-}: {
-  children: React.ReactNode
-}) {
+export const metadata: Metadata = {
+  title: 'Admin',
+  robots: { index: false, follow: false },
+}
+
+export default function AdminLayout({ children }: { children: React.ReactNode }) {
   return (
     <AdminAuth>
-      {children}
+      <AdminProvider>{children}</AdminProvider>
     </AdminAuth>
   )
 }

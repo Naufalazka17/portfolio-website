@@ -1,6 +1,6 @@
 'use client'
 
-import { createContext, useContext, useEffect, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 
 type Theme = 'light' | 'dark'
 
@@ -19,50 +19,50 @@ export function useTheme() {
   return context
 }
 
-export default function ThemeProvider({
-  children,
-}: {
-  children: React.ReactNode
-}) {
-  const [theme, setTheme] = useState<Theme>('light')
+/**
+ * The correct class is applied to <html> by an inline script in layout.tsx before first paint
+ * (so there is no flash). This provider only mirrors that class into React state and handles
+ * toggling, persistence and live changes of the OS preference.
+ */
+export default function ThemeProvider({ children }: { children: React.ReactNode }) {
+  // Default to dark (Snow Night theme); the inline script in layout.tsx sets the class before paint.
+  const [theme, setTheme] = useState<Theme>('dark')
 
   useEffect(() => {
-    // Check if user has a saved preference
-    const savedTheme = localStorage.getItem('theme') as Theme | null
-    
-    if (savedTheme) {
-      setTheme(savedTheme)
-      document.documentElement.classList.toggle('dark', savedTheme === 'dark')
-    } else {
-      // Check system preference
-      const systemPrefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches
-      setTheme(systemPrefersDark ? 'dark' : 'light')
-      document.documentElement.classList.toggle('dark', systemPrefersDark)
-    }
+    const root = document.documentElement
+    const sync = () => setTheme(root.classList.contains('dark') ? 'dark' : 'light')
+    sync()
 
-    // Listen for system theme changes
-    const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)')
-    const handleChange = (e: MediaQueryListEvent) => {
-      if (!localStorage.getItem('theme')) {
-        setTheme(e.matches ? 'dark' : 'light')
-        document.documentElement.classList.toggle('dark', e.matches)
+    const media = window.matchMedia('(prefers-color-scheme: dark)')
+    const onSystemChange = (event: MediaQueryListEvent) => {
+      let hasSavedChoice = false
+      try {
+        hasSavedChoice = Boolean(localStorage.getItem('theme'))
+      } catch {
+        /* storage blocked: follow the system */
       }
+      if (hasSavedChoice) return
+      root.classList.toggle('dark', event.matches)
+      sync()
     }
 
-    mediaQuery.addEventListener('change', handleChange)
-    return () => mediaQuery.removeEventListener('change', handleChange)
+    media.addEventListener('change', onSystemChange)
+    return () => media.removeEventListener('change', onSystemChange)
   }, [])
 
-  const toggleTheme = () => {
-    const newTheme = theme === 'light' ? 'dark' : 'light'
-    setTheme(newTheme)
-    localStorage.setItem('theme', newTheme)
-    document.documentElement.classList.toggle('dark', newTheme === 'dark')
-  }
+  const toggleTheme = useCallback(() => {
+    const root = document.documentElement
+    const next: Theme = root.classList.contains('dark') ? 'light' : 'dark'
+    root.classList.toggle('dark', next === 'dark')
+    setTheme(next)
+    try {
+      localStorage.setItem('theme', next)
+    } catch {
+      /* storage blocked: the choice lasts for this page view only */
+    }
+  }, [])
 
-  return (
-    <ThemeContext.Provider value={{ theme, toggleTheme }}>
-      {children}
-    </ThemeContext.Provider>
-  )
+  const value = useMemo(() => ({ theme, toggleTheme }), [theme, toggleTheme])
+
+  return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>
 }

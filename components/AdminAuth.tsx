@@ -3,61 +3,64 @@
 import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import ApiService from '@/services/api'
+import { clearSession, getToken } from '@/lib/auth'
+import { LoadingBlock } from '@/components/admin/ui'
 
-interface AdminAuthProps {
-  children: React.ReactNode
-}
+type AuthState = 'checking' | 'ok' | 'unreachable'
 
-export default function AdminAuth({ children }: AdminAuthProps) {
+/** Gate for every /admin page. Redirects to /login unless the stored token is accepted by the API. */
+export default function AdminAuth({ children }: { children: React.ReactNode }) {
   const router = useRouter()
-  const [isAuthenticated, setIsAuthenticated] = useState(false)
-  const [isLoading, setIsLoading] = useState(true)
+  const [state, setState] = useState<AuthState>('checking')
+  const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
-    const checkAuth = async () => {
-      const token = localStorage.getItem('adminToken')
-      
-      if (!token) {
-        router.push('/login')
-        return
-      }
-
-      try {
-        const response = await ApiService.verifyToken(token)
-        
-        if (response.success) {
-          setIsAuthenticated(true)
-        } else {
-          localStorage.removeItem('adminToken')
-          localStorage.removeItem('adminUsername')
-          router.push('/login')
-        }
-      } catch (error) {
-        console.error('Auth verification error:', error)
-        localStorage.removeItem('adminToken')
-        localStorage.removeItem('adminUsername')
-        router.push('/login')
-      }
-      
-      setIsLoading(false)
+    const token = getToken()
+    if (!token) {
+      router.replace('/login')
+      return
     }
 
-    checkAuth()
-  }, [router])
+    let cancelled = false
+    ApiService.verifyToken(token).then((response) => {
+      if (cancelled) return
+      if (response.success) {
+        setState('ok')
+      } else if (response.status === 0 || response.status >= 500) {
+        // The API is down or the network dropped: that says nothing about the token, so keep the session.
+        setState('unreachable')
+      } else {
+        clearSession()
+        router.replace('/login')
+      }
+    })
 
-  if (isLoading) {
+    return () => {
+      cancelled = true
+    }
+  }, [router, attempt])
+
+  if (state === 'checking') return <LoadingBlock label="Checking your session…" />
+
+  if (state === 'unreachable') {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600 mx-auto"></div>
-          <p className="mt-4 text-gray-600 dark:text-gray-400">Loading...</p>
-        </div>
+      <div className="container-page flex min-h-[50vh] flex-col items-center justify-center text-center">
+        <p className="font-display text-2xl text-ink">Can’t reach the server</p>
+        <p className="mt-2 max-w-sm text-sm text-muted">
+          Your session is still saved. Check your connection, then try again.
+        </p>
+        <button
+          type="button"
+          onClick={() => {
+            setState('checking')
+            setAttempt((count) => count + 1)
+          }}
+          className="btn btn-primary mt-6"
+        >
+          Try again
+        </button>
       </div>
     )
-  }
-
-  if (!isAuthenticated) {
-    return null
   }
 
   return <>{children}</>

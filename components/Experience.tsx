@@ -1,61 +1,45 @@
-'use client'
+import { formatMonthYear, isPresent } from '@/lib/normalize'
+import type { Experience as ExperienceItem, PortfolioData } from '@/types'
 
-import { motion } from 'framer-motion'
-import { PortfolioData } from '@/types'
-
-interface ExperienceProps {
-  data: PortfolioData
+function formatRange(experience: ExperienceItem): string {
+  const start = formatMonthYear(experience.startDate)
+  const end = isPresent(experience.endDate) ? 'Present' : formatMonthYear(experience.endDate)
+  return [start, end].filter(Boolean).join(' – ')
 }
 
-export default function Experience({ data }: ExperienceProps) {
-  const { experiences } = data
-
+export default function Experience({ data }: { data: PortfolioData }) {
   return (
-    <section id="experience" className="py-20 bg-gray-50 dark:bg-gray-900">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          whileInView={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.6 }}
-          className="text-center mb-12"
+    <ol>
+      {data.experiences.map((experience) => (
+        <li
+          key={experience.id}
+          className="grid gap-3 border-b border-line py-8 first:pt-0 last:border-b-0 last:pb-0 sm:grid-cols-[10rem_1fr] sm:gap-8"
         >
-          <h2 className="text-4xl font-bold text-gray-900 dark:text-white mb-4">Work Experience</h2>
-          <div className="w-24 h-1 bg-indigo-600 dark:bg-indigo-400 mx-auto"></div>
-        </motion.div>
+          <p className="eyebrow pt-1.5 sm:text-right">{formatRange(experience)}</p>
 
-        <div className="space-y-8">
-          {experiences.map((exp, index) => (
-            <motion.div
-              key={exp.id}
-              initial={{ opacity: 0, y: 30 }}
-              whileInView={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.6, delay: index * 0.1 }}
-              className="bg-white dark:bg-gray-800 rounded-lg p-6 md:p-8 shadow-md hover:shadow-lg transition-shadow"
-            >
-              <div className="flex flex-col md:flex-row md:items-center md:justify-between mb-4">
-                <div>
-                  <h3 className="text-xl font-semibold text-gray-900 dark:text-white">
-                    {exp.position}
-                  </h3>
-                  <p className="text-indigo-600 dark:text-indigo-400 font-medium">{exp.company}</p>
-                </div>
-                <p className="text-gray-500 dark:text-gray-400 text-sm mt-2 md:mt-0">
-                  {exp.startDate} - {exp.endDate}
-                </p>
-              </div>
-              <p className="text-gray-700 dark:text-gray-300 mb-4">{exp.description}</p>
-              <ul className="space-y-2">
-                {exp.achievements.map((achievement, i) => (
-                  <li key={i} className="flex items-start">
-                    <span className="text-indigo-600 dark:text-indigo-400 mr-2 mt-1">•</span>
-                    <span className="text-gray-600 dark:text-gray-400">{achievement}</span>
+          <div className="min-w-0">
+            <h3 className="font-display text-2xl leading-tight text-ink sm:text-3xl">{experience.position}</h3>
+            <p className="mt-1 text-accent">{experience.company}</p>
+
+            {experience.description && (
+              <p className="mt-4 max-w-2xl leading-relaxed text-muted">{experience.description}</p>
+            )}
+
+            {experience.achievements.length > 0 && (
+              <ul className="mt-4 max-w-2xl space-y-2.5">
+                {experience.achievements.map((achievement, index) => (
+                  <li
+                    key={index}
+                    className="relative pl-6 leading-relaxed text-ink before:absolute before:top-[0.8em] before:left-0 before:h-px before:w-3.5 before:bg-accent"
+                  >
+                    {achievement}
                   </li>
                 ))}
               </ul>
-            </motion.div>
-          ))}
-        </div>
-      </div>
-    </section>
+            )}
+          </div>
+        </li>
+      ))}
+    </ol>
   )
 }
